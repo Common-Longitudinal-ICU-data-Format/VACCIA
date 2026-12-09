@@ -2,5 +2,6 @@
     "site": "site",
     "data_directory": "/Users/path/clif",
     "filetype": "parquet",
-    "timezone": "US/Central"
+    "timezone": "US/Central",
+    "stitch_time_interval_hours": 6
 }

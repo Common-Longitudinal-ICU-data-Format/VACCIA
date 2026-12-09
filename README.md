@@ -42,9 +42,19 @@ uv sync
 
 ### 3. Run the Pipeline
 
+#### Step 0: Stitch Encounters
+
+Run this preprocessing step **before the cohort notebook**. It uses clifpy to stitch every source hospitalization into encounter blocks separated by more than 6 hours, then saves consolidated hospitalization/ADT inputs and the original-ID mapping under `PHI_DATA/`. Source CLIF files are not modified.
+
+``` bash
+uv run python code/00_stitch_encounters.py
+```
+
+The optional `stitch_time_interval_hours` setting in `clif_config.json` defaults to 6. Every clinical-table load in later steps uses original source IDs for filtering and then remaps records to the stitched encounter ID.
+
 #### Step 1: Generate ICU Cohort
 
-This step creates the ICU cohort with all clinical features and SOFA scores.
+This step applies the existing cohort criteria to stitched encounters and creates consort outputs, clinical features, SOFA scores, and the admission-to-discharge DASC calendar-day input with ordered daily ADT locations.
 
 ``` bash
 uv run marimo edit code/01_cohort.py
@@ -52,13 +62,21 @@ uv run marimo edit code/01_cohort.py
 
 #### Step 2: Calculate DOT and Antibiotic Metrics
 
-This step performs all DOT, ASC, DASC, and AFD calculations, generates visualizations, and creates Table 1.
+This step applies renal carry-forward and regimen suppression, calculates all DOT, DASC, and AFD metrics, generates visualizations, and creates Table 1.
 
 ``` bash
 uv run marimo edit code/02_DOT.py
 ```
 
-### 4. Configure Site
+### 4. Run the Encounter and DASC Regression Tests
+
+The tests cover six-hour stitching, source-ID remapping, daily ADT interval ordering and midnight boundaries, more than five same-day locations, any-position patient-day filtering, actual MAR actions, renal carry-forward expiration/reset, sustained-switch suppression, repeated CVVHD runs, and the local P1-P4 worked examples.
+
+``` bash
+python -m unittest discover -s code -p 'test_*pipeline.py' -v
+```
+
+### 5. Configure Site
 
 Rename `clif_config_template.json` to `clif_config.json` and update it with your site-specific configuration:
 
@@ -67,43 +85,47 @@ Rename `clif_config_template.json` to `clif_config.json` and update it with your
     "site": "your_site_name",
     "data_directory": "/path/to/your/clif/data",
     "filetype": "parquet",
-    "timezone": "US/Central"
+    "timezone": "US/Central",
+    "stitch_time_interval_hours": 6
 }
 ```
 
-### 5. Prepare Reference Files
+### 6. Prepare the DASC Reference File
 
-This file contains: - `Antibiotic`: Antibiotic names matching CLIF `med_category` values - `Score`: Spectrum coverage scores for each antibiotic
+`Antibiotic Spectrum/carry_forward_dosing.csv` is the controlling antibiotic reference. It defines all 76 included antibiotics, ASC scores, renal-band thresholds, and carry-forward days by CrCl/RRT status. Medication filters and output columns are derived from this file; the older two-column spectrum-scoring CSV is not used to select antibiotics.
 
 ## Required CLIF Tables
 
 | Table | Columns | Categories/Filters |
 |------------------|---------------------------------------------------------------------------------------------|----------------------------------------------------------------|
-| **adt** | hospitalization_id, location_category, location_type, in_dttm, out_dttm | location_category == 'icu' |
+| **adt** | hospitalization_id, location_category, location_type, in_dttm, out_dttm | Used for encounter stitching, ICU eligibility, and all daily location overlaps |
 | **hospitalization** | patient_id, hospitalization_id, age_at_admission, admission_dttm, discharge_dttm, discharge_category | \- |
 | **patient** | patient_id, sex_category, ethnicity_category, race_category, language_category, death_dttm | \- |
 | **vitals** | hospitalization_id, recorded_dttm, vital_category, vital_value | temp_c, map, spo2, weight_kg |
 | **labs** | hospitalization_id, lab_result_dttm, lab_category, lab_value, lab_value_numeric | wbc, creatinine, platelet_count, po2_arterial, bilirubin_total |
 | **patient_assessments** | hospitalization_id, recorded_dttm, assessment_category, numerical_value | gcs_total |
 | **medication_admin_continuous** | All columns (including med_dose, med_dose_unit) | norepinephrine, epinephrine, phenylephrine, angiotensin, vasopressin, dopamine, dobutamine, milrinone, isoproterenol |
-| **medication_admin_intermittent** | hospitalization_id, admin_dttm, med_category, med_route_category, med_dose, med_dose_unit | All antibiotics from antibiotic_spectrum_scoring.csv |
+| **medication_admin_intermittent** | hospitalization_id, admin_dttm, med_category, med_route_category, med_dose, med_dose_unit, mar_action_category | The 76 antibiotics in `carry_forward_dosing.csv`; DASC uses `given`/`bolus` administrations with non-null doses |
 | **respiratory_support** | hospitalization_id, recorded_dttm, device_category, fio2_set | All device categories (NIPPV, High Flow NC, etc.) |
+| **crrt_therapy** | hospitalization_id, recorded_dttm, crrt_mode_category, blood_flow_rate | Daily CVVHD, AVVH, CVVH, and SCUF metadata for renal carry-forward selection |
 
 ## Study Population
 
 ### Inclusion Criteria
 
 -   Adults (≥18 years old)
--   First (index) ICU admission within `hospitalization_id` (`location_category == 'icu'`)
--   Medical ICU only (`location_type == 'medical_icu'`)
--   ICU admission between 2018-2024
--   ICU discharge ≤2024 (excludes partial 2025 data)
--   ICU length of stay \> 6 hours (0.25 days)
+-   First (index) ICU admission within the stitched encounter (`location_category == 'icu'`), across all ICU types
+-   Hospital admission and ICU discharge within 2018-2024
+-   Admission to ICU through the ED
+-   Academic or community hospital (excluding LTACH)
 
 ### Exclusion Criteria
 
--   ICU stays ≤6 hours (0.25 days)
--   ICU discharge dates in 2025
+-   Prior hospitalization within 48 hours
+-   Neutrophils <500 at any recorded timepoint (missing neutrophils do not trigger exclusion)
+-   Hospital length of stay <96 hours
+-   Death within 6 hours of ICU arrival
+-   Negative first-ICU length-of-stay timestamps (data-quality exclusion, included in consort tracking)
 
 ## Clinical Features Computed
 
@@ -144,137 +166,133 @@ All features are filtered to the ICU stay window (`start_dttm` to `end_dttm`):
 
 ## Methodology
 
-### Step 0: Create 24-Hour Windows
+### Observation period and calendar days
 
-ICU "days" are defined as **24-hour windows starting from ICU admission time**, not calendar days:
+For every stitched encounter in the analytic cohort, the analysis runs from its earliest source `admission_dttm` through its latest source `discharge_dttm`. The saved canonical `hospitalization_id` identifies this stitched encounter; `encounter_mapping.parquet` retains every original source ID.
 
--   **Window 0**: First 24 hours after ICU admission (ICU Day 0)
--   **Window 1**: Second 24 hours (ICU Day 1)
--   **Window N**: Nth 24-hour period
+- **Day 1** is the hospital admission calendar date.
+- `hospital_day = calendar_date - admission_calendar_date + 1`.
+- Every calendar date through discharge is included, even when no antibiotic is administered.
+- Events on the first and last dates must still fall within the exact admission/discharge timestamps.
+- Pre-ICU, ICU, and post-ICU ward days are included. The first ICU stay defines cohort eligibility, not the DASC censoring endpoint.
+- There are no rolling 24-hour windows and no `admission_dttm + 24 hours` day boundaries.
 
-Each window represents **1 patient-day**.
+Example: admission on January 1 at 23:40 and discharge on January 3 at 08:10 creates hospital days 1, 2, and 3. January 1 excludes pre-admission events; January 3 excludes post-discharge events.
 
-**Example**: Patient admitted to ICU on 2024-01-15 at 08:00, discharged 2024-01-17 at 14:00 - Window 0: 2024-01-15 08:00 → 2024-01-16 08:00 (24 hours) - Window 1: 2024-01-16 08:00 → 2024-01-17 08:00 (24 hours) - Window 2: 2024-01-17 08:00 → 2024-01-17 14:00 (6 hours, capped at discharge) - **Total**: 3 windows = 3 patient-days
+### Daily input dataset
 
-### Step 1: Calculate DOT per Antibiotic
+`01_cohort.py` creates `PHI_DATA/dasc_calendar_day_input.parquet` with one row per hospitalization/calendar date and all metadata required by the DASC algorithm:
 
-For each `hospitalization_id` and each antibiotic:
+- Admission, discharge, and first-ICU timestamps
+- Calendar date and hospital day
+- `n_locations` and ordered `location_1`, `location_2`, … columns containing every ADT `location_category` that overlaps the date; there is no fixed maximum
+- Age, sex, and median in-hospital dosing weight
+- Observed daily maximum creatinine and within-stay last-observation-carried-forward creatinine
+- Cockcroft-Gault CrCl
+- Daily CVVHD, AVVH, CVVH, SCUF, and final-CVVHD indicators
+- Exactly 76 antibiotic columns from `carry_forward_dosing.csv`
 
-1.  Count the number of 24-hour windows containing ≥1 dose of that antibiotic
-2.  If antibiotic is administered at any time during a window → count as **1 DOT** for that antibiotic
-3.  Track **antibiotic-free days** (windows with zero antibiotic doses)
+ADT stays use half-open `[in_dttm, out_dttm)` intervals, clipped to exact admission/discharge timestamps. A stay ending at midnight does not appear on the new date. All overlapping stays are ordered by `in_dttm` with deterministic tie-breaking, including repeated categories. Days without valid ADT coverage have `n_locations = 0` and null ordered location columns.
 
-**Formula**: DOT = Number of windows with ≥1 dose of antibiotic
+Antibiotic values are 0/1 actual-administration flags. Only `given` and `bolus` MAR actions with non-null doses count. `not_given` and `other` do not count. Multiple doses of one agent on a date collapse to one flag, and IV/PO routes are collapsed.
 
-**Output**: Patient-level table with DOT per antibiotic per hospitalization
+Creatinine is not backfilled from future results. CrCl is calculated as:
 
-### Step 2: Calculate Patient-Days (PD)
+```text
+CrCl = ((140 - age) × median_weight_kg) / (72 × creatinine_mg_dL)
+       × 0.85 when female
+```
 
-Calculate the total number of patient-days across all hospitalizations.
+### Actual Days of Therapy (DOT)
 
-**Formula**: `PD = Σ (number of 24-hour windows per hospitalization)`
+For each antibiotic, DOT is the number of calendar dates with at least one qualifying actual administration. Carry-forward does not increase DOT.
 
-**Example**: If cohort has 10,000 hospitalizations with average ICU LOS of 5 days → PD = 50,000
+```text
+Antibiotic DOT per 1000 PD = (antibiotic administration-days / total patient-days) × 1000
+Overall DOT per 1000 PD = (all antibiotic administration-days / total patient-days) × 1000
+```
 
-### Step 3: Calculate DOT per 1000 PD by Antibiotic
+One patient-day is one observed hospital calendar date in the daily input.
 
-For each individual antibiotic, calculate standardized consumption rate.
+### ADT location patient-day filter
 
-**Formula**: `DOT per 1000 PD = (Total DOT for antibiotic / Total PD) × 1000`
+`02_DOT.py` provides an optional multi-select of ADT location categories. Empty selection means all days. Otherwise, a date is retained when any selected category occurs in any ordered `location_N` position; multiple selections use OR logic, and a matching date is never duplicated. The special `no_adt_coverage` option selects dates without valid ADT coverage.
 
-**Example**: - Vancomycin total DOT = 5,000 days (across all hospitalizations) - Total PD = 50,000 patient-days - Vancomycin DOT per 1000 PD = (5,000 / 50,000) × 1000 = **100**
+Renal carry-forward and sustained-switch suppression run on the complete encounter before this filter is applied. Filtered DOT, DASC, AFD, plots, and Table 1 then use only the selected patient-days, so filtering does not interrupt regimen state or tomorrow lookahead. `RESULTS_UPLOAD_ME/analysis_filter.json` records the active selection and selected/total patient-day and encounter counts. The multi-site merger requires identical location selections across sites; legacy outputs without this metadata are treated as all patient-days.
 
-**Interpretation**: For every 1000 patient-days in the ICU, Vancomycin is administered on 100 days.
+### First-ICU-stay spectrum subset (ICU days 1-14)
 
-**Output**: Antibiotic-level metrics table (one row per antibiotic)
+`02_DOT.py` also exports a separate first-ICU-stay spectrum subset. ICU day 1 is the first ICU start calendar date. Consecutive calendar dates are retained only while `icu` appears in any ordered ADT location position; co-locations such as `procedural + icu` qualify. The sequence stops at the first date without ICU, the end of the first ICU stay, discharge, or day 14. A later ICU readmission does not restart it. The subset uses the already-computed full-encounter regimen so carry-forward and suppression history are preserved.
 
-### Step 4: Calculate Overall DOT per 1000 PD (Cohort-Level)
+- `RESULTS_UPLOAD_ME/first_icu_stay_days_1_14/daily_asc_summary.csv` - Aggregate spectrum statistics by ICU day
+- `RESULTS_UPLOAD_ME/first_icu_stay_days_1_14/asc_by_window_plot.png` - First-ICU-stay spectrum plot
+- `RESULTS_UPLOAD_ME/first_icu_stay_days_1_14/analysis_filter.json` - Selection definition and day/encounter counts
+- `PHI_DATA/first_icu_stay_days_1_14/daily_asc_patient_level.parquet` - Patient-level audit subset; do not share
 
-Calculate overall antibiotic consumption across **ALL** antibiotics for the MICU cohort.
+### Renal carry-forward
 
-**Formula**: `Overall DOT per 1000 PD = (Total DOT all antibiotics / Total PD) × 1000`
+At each administration, the algorithm selects the antibiotic's carry-forward duration using renal/RRT status on that administration date and the exact thresholds in `carry_forward_dosing.csv`.
 
-**Difference from Step 3**: Step 3 calculates per individual antibiotic; Step 4 aggregates across all antibiotics.
+- Continuing CVVHD uses the `CRRT (CVVHD)` rule.
+- The final calendar date of each contiguous CVVHD run (no CVVHD on the next observed date) uses the antibiotic's lowest CrCl band, following the worked DASC examples.
+- AVVH/IHD uses `Anephric/HD`.
+- SCUF does not override the CrCl selection.
+- Re-administration resets the carry-forward interval using the renal status on the new administration date.
 
-**Note**: Since the cohort is restricted to Medical ICU only, location-type stratification is not performed.
+For any antibiotic/calendar-day pair:
 
-**Output**: Cohort-level overall metrics
+```text
+CFD day = current calendar date - most recent administration date + 1
+```
 
-### Step 5: Calculate Daily ASC per Window
+The antibiotic remains active while `CFD day <= selected carry-forward days`; the comparison is inclusive. Missing renal information, an unspecified CVVH mode, or an explicitly blank CFD reference cell receives a conservative administration-day-only CFD=1 fallback and is counted in QC—not silently converted into multi-day coverage.
 
-For each 24-hour window (ICU Days 0-10), calculate **Antibiotic Spectrum Coverage (ASC)**.
+### Sustained-switch suppression
 
-**Formula**: `Daily ASC = Σ (spectrum_score for each antibiotic used in window)`
+The effective daily regimen initially contains actual administrations plus unexpired carry-forward agents. When a new nonexempt antibiotic appears and is also administered on the following observed calendar day, eligible prior nonexempt agents are suppressed for their remaining carry-forward window. The algorithm follows the local DASC decision tree:
 
-**IMPORTANT**: This is **NOT** `DOT × spectrum_score`. The formula sums spectrum scores of all antibiotics used in a window.
+- Prior agents administered tomorrow are retained.
+- Always-include exempt agents are retained while their CFD window remains active.
+- Re-administration clears suppression.
+- Route changes are ignored.
+- No post-discharge lookahead is used, so a new agent first appearing on the discharge date cannot receive tomorrow-confirmed sustained-switch status.
 
-**Example**: - **Window 0 (ICU Day 0)**: Vancomycin (score=3.5) + Piperacillin-Tazobactam (score=4.2) - Daily ASC = 3.5 + 4.2 = **7.7** - **Window 1 (ICU Day 1)**: Vancomycin only (score=3.5) - Daily ASC = **3.5** - **Window 2 (ICU Day 2)**: No antibiotics - Daily ASC = **0**
+### Daily DASC and raw DASC
 
-**Output**: Mean and standard deviation of daily ASC for windows 0-10 (for multi-site comparison)
+For each hospital calendar day:
 
-### Step 6: Calculate DASC per 1000 PD
+```text
+Daily DASC = sum of ASC scores in the effective regimen
+Raw DASC   = sum of ASC scores actually administered that date
+```
 
-Calculate **Days of Antibiotic Spectrum Coverage (DASC)** per 1000 patient-days.
+Cumulative DASC is the sum of daily DASC across the complete admission-to-discharge series. DASC per 1000 patient-days divides total DASC by all calendar patient-days and multiplies by 1000.
 
-#### Process:
+The detailed patient-level output retains actual and effective regimens, initiation/suppression events, carry-forward flags, broadness changes, and fallback counts. A same-score tie is labeled `Equivalent broadness`; separating `No change` from `Different coverage` requires the full 76-antibiotic × 16-organism matrix, which is not inferred from scalar ASC scores.
 
-1.  For each hospitalization, sum daily ASC across **ALL** ICU windows → **DASC**
-2.  Calculate DASC per 1000 PD
+### Antibiotic-Free Days (AFD)
 
-**Formula**: `DASC per 1000 PD = (Total DASC across all hospitalizations / Total PD) × 1000`
+An antibiotic-free day has an empty **effective regimen** and daily DASC = 0. A date with no actual administration can therefore be non-free when an antibiotic remains active through carry-forward.
 
-**Example**: - Hospitalization with 5 ICU days: - Window 0: Daily ASC = 7.5 - Window 1: Daily ASC = 7.5 - Window 2: Daily ASC = 3.5 - Window 3: Daily ASC = 3.5 - Window 4: Daily ASC = 0 - **DASC** = 7.5 + 7.5 + 3.5 + 3.5 + 0 = **22.0**
+```text
+AFD rate = effective-regimen antibiotic-free days / hospital calendar patient-days
+```
 
-**Output**: - **Overall**: DASC per 1000 PD for entire cohort (all years combined) - **By Year**: DASC per 1000 PD for each year (2018-2024) for temporal trend analysis
+### Daily and yearly summaries
 
-### Step 7: Calculate Antibiotic-Free Days (AFD)
+Daily summaries use `hospital_day` beginning at 1; plots and Table 1 show days 1-10. Yearly daily-DASC summaries use the year of each calendar date. DASC-by-year summaries use the hospital admission year.
 
-Count the number of 24-hour windows without any antibiotic administration.
+## Key Metric Definitions
 
-**Formula**: `AFD Rate = (Antibiotic-free windows / Total windows) per hospitalization`
-
-**Example**: - Hospitalization with 5 ICU days: - Day 0: Antibiotics given - Day 1: Antibiotics given - Day 2: **No antibiotics** (antibiotic-free) - Day 3: **No antibiotics** (antibiotic-free) - Day 4: Antibiotics given - **AFD Rate** = 2 / 5 = **0.40 (40%)**
-
-**Output**: Mean and standard deviation of AFD rate across all hospitalizations
-
-### Step 8: Calculate Year-Based ASC Summary
-
-Group daily ASC data by year (based on window start timestamp) to enable time series analysis.
-
-**Process**: 1. Join daily ASC data with window timestamps 2. Extract year from `window_start` 3. Calculate summary statistics per year: mean, SD, median, min, max
-
-**Output**: Year-based ASC summary table (2018-2024)
-
-### Step 9: Generate Visualizations
-
-Create publication-ready plots for multi-site comparison:
-
-1.  **ASC by Year Plot**: Smoothed spline with ±1 SD band showing temporal trends
-2.  **ASC by ICU Day Plot**: Smoothed spline with ±1 SD band for Days 0-10 post-admission
-
-**Output**: PNG files saved to `RESULTS_UPLOAD_ME/`
-
-### Step 10: Generate Table 1 Summary Statistics
-
-Generate comprehensive summary statistics table including:
-
--   **Demographics**: Age, sex, race/ethnicity, BMI, ICU/hospital LOS
--   **Clinical Characteristics**: Vitals, SOFA scores, interventions (vasopressors, NIPPV, HFNO), labs
--   **Antibiotic Metrics**: Top 15 antibiotics by DOT per 1000 PD, overall DOT, daily ASC scores (Days 0-10), DASC per 1000 PD, AFD rate
--   **Outcomes**: Total patient-days, mortality rates
-
-**Output**: - `table1_summary.json` (machine-readable for aggregation) - `table1_summary.csv` (human-readable for review)
-
-## Key Metrics Definitions
-
-| Metric | Abbreviation | Definition |
-|------------------------------------------------------|------------------------------------|-------------------------------------------------------------------------------|
-| Days of Therapy | DOT | Number of 24-hour windows where patient receives ≥1 dose of antibiotic |
-| Patient-Days | PD | Total number of 24-hour windows across all hospitalizations |
-| Antibiotic Spectrum Coverage | ASC | Sum of spectrum scores for all antibiotics used in a 24-hour window |
-| Days of Antibiotic Spectrum Coverage | DASC | Sum of daily ASC values across all ICU windows for a hospitalization |
-| Antibiotic-Free Days | AFD | Number of 24-hour windows without any antibiotic administration |
-| SOFA Score | SOFA | Sequential Organ Failure Assessment score (computed via clifpy ClifOrchestrator) |
+| Metric | Definition |
+|---|---|
+| DOT | Actual `given`/`bolus` administration days for each antibiotic |
+| Patient-day (PD) | One hospitalization-calendar-date row from admission through discharge |
+| Daily DASC | Sum of ASC scores in the effective regimen after carry-forward and suppression |
+| Raw DASC | Sum of ASC scores for antibiotics actually administered on a date |
+| Cumulative DASC | Sum of daily DASC across a hospitalization |
+| AFD | Calendar dates with an empty effective regimen and daily DASC = 0 |
+| SOFA | Sequential Organ Failure Assessment score computed with CLIFpy |
 
 ## Output Files
 
@@ -282,10 +300,13 @@ Generate comprehensive summary statistics table including:
 
 These files contain patient-level data and should **NOT** be shared outside your institution:
 
--   `cohort_icu_first_stay.parquet` - Complete cohort with all features and SOFA scores
--   `dot_hospital_level.parquet` - DOT per antibiotic per hospitalization (wide format)
--   `daily_asc_patient_level.parquet` - Daily ASC for each window per hospitalization
--   `afd_patient_level.parquet` - Antibiotic-free days per hospitalization
+-   `cohort_icu_first_stay.parquet` - Complete unchanged cohort with all features and SOFA scores
+-   `dasc_calendar_day_input.parquet` - Admission-to-discharge calendar days, renal/RRT metadata, and 76 actual-administration flags
+-   `dasc_daily_input_qc.json` - Aggregate input-validation counts
+-   `dasc_daily_regimens.parquet` - Full effective-regimen, carry-forward, suppression, and DASC audit table
+-   `dot_hospital_level.parquet` - Actual DOT per antibiotic per hospitalization (wide format)
+-   `daily_asc_patient_level.parquet` - Daily effective DASC and calendar-day regimen summary
+-   `afd_patient_level.parquet` - Effective-regimen antibiotic-free days per hospitalization
 
 ### RESULTS_UPLOAD_ME/ (Safe to Share - Summary Statistics)
 
@@ -293,15 +314,15 @@ These files contain only aggregate summary statistics and are **safe to share** 
 
 -   `dot_antibiotic_level.csv` - DOT per 1000 PD by antibiotic (cohort-level)
 -   `dot_cohort_level.csv` - Overall DOT metrics (all antibiotics combined)
--   `daily_asc_summary.csv` - Mean/SD of daily ASC for Days 0-10 (for plotting)
+-   `daily_asc_summary.csv` - Mean/SD of effective daily DASC for hospital days 1-10
 -   `dasc_overall.csv` - DASC per 1000 PD (all years combined)
 -   `dasc_by_year.csv` - DASC per 1000 PD by year (2018-2024)
--   `asc_by_year_summary.csv` - Year-based ASC trends for time series analysis
+-   `asc_by_year_summary.csv` - Year-based daily DASC trends for time-series analysis
 -   `afd_summary.csv` - Antibiotic-free days summary statistics
 -   `table1_summary.json` - Complete Table 1 in JSON format (machine-readable)
 -   `table1_summary.csv` - Complete Table 1 in CSV format (human-readable)
--   `asc_by_year_plot.png` - Visualization of ASC trends over years
--   `asc_by_window_plot.png` - Visualization of ASC by ICU day (Days 0-10)
+-   `asc_by_year_plot.png` - Visualization of daily DASC trends over years
+-   `asc_by_window_plot.png` - Visualization of DASC by hospital calendar day (Days 1-10)
 
 ## Data Sharing Instructions
 

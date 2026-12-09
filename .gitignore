@@ -7,3 +7,6 @@ output/
 PHI_DATA/
 *.png
 *.json
+__pycache__/
+*.py[cod]
+/Antibiotic Spectrum/

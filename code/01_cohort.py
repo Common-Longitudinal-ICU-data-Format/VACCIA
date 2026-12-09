@@ -14,7 +14,9 @@ def _():
 def _(mo):
     mo.md(
         r"""
-    This notebook generates the ICU cohort for antimicrobial consumption analysis.
+    This notebook generates the ICU cohort for antimicrobial consumption analysis
+    from stitched encounters created by `00_stitch_encounters.py` using clifpy's
+    6-hour encounter blocks before any eligibility or exclusion filter.
 
     ## Objective
     Generate a cohort table containing:
@@ -87,10 +89,18 @@ def _():
     from matplotlib.patches import FancyBboxPatch
     import json
     import os
+    import sys
     from pathlib import Path
+    if str(Path.cwd()) not in sys.path:
+        sys.path.insert(0, str(Path.cwd()))
     from clifpy.tables import Adt, Hospitalization, Patient, MedicationAdminContinuous, Labs, Vitals, RespiratorySupport, CrrtTherapy, MicrobiologyNonculture, HospitalDiagnosis
     from clifpy.clif_orchestrator import ClifOrchestrator
     from clifpy.utils.outlier_handler import apply_outlier_handling
+    from encounter_pipeline import (
+        load_encounter_mapping,
+        remap_to_encounters,
+        source_ids_for_encounters,
+    )
     import warnings
     warnings.filterwarnings('ignore')
 
@@ -111,9 +121,12 @@ def _():
         Vitals,
         apply_outlier_handling,
         json,
+        load_encounter_mapping,
         os,
         pd,
         plt,
+        remap_to_encounters,
+        source_ids_for_encounters,
     )
 
 
@@ -124,32 +137,32 @@ def _(mo):
 
 
 @app.cell
-def _(Adt, Hospitalization, Patient):
-    # Load required tables using clifpy config file
-    print("Loading required tables...")
+def _(Patient, load_encounter_mapping, pd):
+    # Step 0 has already stitched every source encounter with clifpy's 6-hour
+    # default before any cohort criteria are applied. Source CLIF files are not
+    # modified; hosp_df/adt_df use canonical stitched encounter IDs.
+    print("Loading stitched encounter inputs...")
+    adt_df = pd.read_parquet('PHI_DATA/stitched_adt.parquet')
+    hosp_df = pd.read_parquet('PHI_DATA/stitched_hospitalization.parquet')
+    encounter_mapping = load_encounter_mapping()
+    print(f"Stitched ADT data loaded: {len(adt_df):,} records")
+    print(f"Stitched encounters loaded: {len(hosp_df):,} records")
+    print(f"Source hospitalization mappings: {len(encounter_mapping):,} records")
 
-    # Load ADT data (include hospital_type and hospital_id for new criteria)
-    adt_table = Adt.from_file(config_path='clif_config.json')
-    adt_df = adt_table.df.copy()
-    print(f"ADT data loaded: {len(adt_df):,} records")
-
-    # Load hospitalization data
-    hosp_table = Hospitalization.from_file(config_path='clif_config.json')
-    hosp_df = hosp_table.df.copy()
-    print(f"Hospitalization data loaded: {len(hosp_df):,} records")
-
-    # Load patient data
     patient_table = Patient.from_file(config_path='clif_config.json')
     patient_df = patient_table.df.copy()
     print(f"Patient data loaded: {len(patient_df):,} records")
-    return adt_df, hosp_df, patient_df
+    return adt_df, encounter_mapping, hosp_df, patient_df
 
 
 @app.cell
-def _(HospitalDiagnosis):
-    # Load hospital diagnosis data for ESRD identification
+def _(HospitalDiagnosis, encounter_mapping, remap_to_encounters):
+    # Diagnoses retain original IDs in the source CLIF table; remap them before
+    # prior-encounter ESRD logic and all later encounter-level joins.
     hosp_dx_table = HospitalDiagnosis.from_file(config_path='clif_config.json')
-    hosp_dx_df = hosp_dx_table.df.copy()
+    hosp_dx_df = remap_to_encounters(
+        hosp_dx_table.df, encounter_mapping, require_all_mapped=False
+    )
     print(f"Hospital diagnosis data loaded: {len(hosp_dx_df):,} records")
     return (hosp_dx_df,)
 
@@ -194,9 +207,17 @@ def _(adt_df, hosp_df, pd):
     if 'hospital_id' in adt_df.columns:
         adt_cols.append('hospital_id')
 
+    hosp_cols = [
+        'patient_id', 'hospitalization_id', 'age_at_admission',
+        'admission_dttm', 'discharge_dttm', 'discharge_category'
+    ]
+    for trace_column in ['encounter_block', 'source_hospitalization_count', 'source_hospitalization_ids']:
+        if trace_column in hosp_df.columns:
+            hosp_cols.append(trace_column)
+
     icu_data = pd.merge(
         adt_df[adt_cols],
-        hosp_df[['patient_id', 'hospitalization_id', 'age_at_admission', 'admission_dttm', 'discharge_dttm', 'discharge_category']],
+        hosp_df[hosp_cols],
         on='hospitalization_id',
         how='inner'
     )
@@ -334,7 +355,10 @@ def _(icu_hosp_type):
         'discharge_category': 'first'
     }
 
-    for opt_col in ['hospital_type', 'hospital_id']:
+    for opt_col in [
+        'hospital_type', 'hospital_id', 'encounter_block',
+        'source_hospitalization_count', 'source_hospitalization_ids'
+    ]:
         if opt_col in df.columns:
             agg_dict[opt_col] = 'first'
 
@@ -485,12 +509,29 @@ def _(consort_counts, first_icu_ed_pathway, hosp_df, pd):
 
 
 @app.cell
-def _(Labs, apply_outlier_handling, cohort_no_readmit, consort_counts):
+def _(
+    Labs,
+    apply_outlier_handling,
+    cohort_no_readmit,
+    consort_counts,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+    pd,
+):
     # EXCLUSION: Immunocompromised (neutrophils_absolute < 500)
     print("Checking for immunocompromised patients (neutrophils_absolute < 500)...")
 
     # Get hospitalization IDs
-    cohort_hosp_ids_neutro = cohort_no_readmit['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids_neutro = source_ids_for_encounters(
+        cohort_no_readmit, encounter_mapping
+    )
+    neutrophil_df = pd.DataFrame(
+        columns=[
+            'hospitalization_id', 'lab_result_dttm',
+            'lab_category', 'lab_value_numeric',
+        ]
+    )
 
     # Load neutrophils lab data
     try:
@@ -503,6 +544,9 @@ def _(Labs, apply_outlier_handling, cohort_no_readmit, consort_counts):
             columns=['hospitalization_id', 'lab_result_dttm', 'lab_category', 'lab_value_numeric']
         )
 
+        neutrophil_table.df = remap_to_encounters(
+            neutrophil_table.df, encounter_mapping
+        )
         neutrophil_df = neutrophil_table.df.copy()
         print(f"Neutrophil labs loaded: {len(neutrophil_df):,} records")
 
@@ -631,7 +675,11 @@ def _(mo):
 
 
 @app.cell
-def _(consort_counts, json, os, plt):
+def _(cohort_df, consort_counts, json, os, plt):
+    # Depending on cohort_df forces this export after the existing negative-ICU-
+    # LOS QC filter updates consort_counts, including in marimo's runtime graph.
+    if len(cohort_df) != consort_counts['final']['n']:
+        raise ValueError("CONSORT final count does not match the saved analytic cohort")
     # Create CONSORT flowchart
     def create_consort_flowchart(counts, output_path='PHI_DATA/consort_flowchart.png'):
         """
@@ -725,12 +773,15 @@ def _(consort_counts, json, os, plt):
             exclusion_items.append(f"Hospital LOS <96h: n={counts['excl_short_hospital_los']['n_excluded']:,}")
         if 'excl_early_death' in counts:
             exclusion_items.append(f"Died <6h of ICU: n={counts['excl_early_death']['n_excluded']:,}")
+        if 'excl_negative_icu_los' in counts:
+            exclusion_items.append(f"Negative ICU LOS: n={counts['excl_negative_icu_los']['n_excluded']:,}")
 
         total_excluded = sum([
             counts.get('excl_48hr_readmit', {}).get('n_excluded', 0),
             counts.get('excl_immunocompromised', {}).get('n_excluded', 0),
             counts.get('excl_short_hospital_los', {}).get('n_excluded', 0),
-            counts.get('excl_early_death', {}).get('n_excluded', 0)
+            counts.get('excl_early_death', {}).get('n_excluded', 0),
+            counts.get('excl_negative_icu_los', {}).get('n_excluded', 0)
         ])
 
         if exclusion_items:
@@ -800,7 +851,7 @@ def _(mo):
 
 
 @app.cell
-def _(cohort_no_early_death, patient_df, pd):
+def _(cohort_no_early_death, patient_df, pd, consort_counts):
     # Merge with patient demographics
     print("Adding patient demographics...")
 
@@ -869,6 +920,18 @@ def _(cohort_no_early_death, patient_df, pd):
         print(f"WARNING: Removing {n_negative_los} records with negative ICU LOS")
         cohort_df = cohort_df[cohort_df['icu_los_days'] >= 0].copy()
 
+    # Keep CONSORT synchronized with the actual saved cohort. This existing
+    # data-quality filter occurs after the earlier early-death count.
+    consort_counts['excl_negative_icu_los'] = {
+        'description': 'Excluded: Negative ICU LOS (data quality)',
+        'n_excluded': int(n_negative_los),
+        'n_remaining': len(cohort_df)
+    }
+    consort_counts['final'] = {
+        'description': 'Final analytic cohort',
+        'n': len(cohort_df)
+    }
+
     # Calculate ICU Mortality (binary: 1 = died during ICU stay, 0 = did not die during ICU stay)
     cohort_df['icu_mortality'] = (
         (cohort_df['death_dttm'].notna()) &  # death_dttm is not null
@@ -891,7 +954,14 @@ def _(mo):
 
 
 @app.cell
-def _(Vitals, apply_outlier_handling, cohort_df):
+def _(
+    Vitals,
+    apply_outlier_handling,
+    cohort_df,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load vitals data using clifpy Vitals table (after cohort is created to reduce memory usage)
     print("Loading vitals data for cohort using clifpy...")
 
@@ -899,7 +969,7 @@ def _(Vitals, apply_outlier_handling, cohort_df):
     vital_categories = ['temp_c', 'map']
 
     # Extract cohort hospitalization IDs
-    cohort_hosp_ids = cohort_df['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids = source_ids_for_encounters(cohort_df, encounter_mapping)
     print(f"Loading vitals for {len(cohort_hosp_ids):,} hospitalizations")
     print(f"Vital categories: {vital_categories}")
 
@@ -913,6 +983,7 @@ def _(Vitals, apply_outlier_handling, cohort_df):
         columns=['hospitalization_id', 'recorded_dttm', 'vital_category', 'vital_value']
     )
 
+    vitals_table.df = remap_to_encounters(vitals_table.df, encounter_mapping)
     print(f"Vitals loaded: {len(vitals_table.df):,} records")
 
     # Apply outlier handling using clifpy
@@ -997,7 +1068,13 @@ def _(mo):
 
 
 @app.cell
-def _(MedicationAdminContinuous, cohort_df):
+def _(
+    MedicationAdminContinuous,
+    cohort_df,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load medications data for vasopressors
     print("Loading medication data for vasopressors using clifpy...")
 
@@ -1008,7 +1085,7 @@ def _(MedicationAdminContinuous, cohort_df):
     ]
 
     # Extract cohort hospitalization IDs
-    cohort_hosp_ids_meds = cohort_df['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids_meds = source_ids_for_encounters(cohort_df, encounter_mapping)
     print(f"Loading medications for {len(cohort_hosp_ids_meds):,} hospitalizations")
     print(f"Vasopressor categories: {len(vasopressor_categories)}")
 
@@ -1022,7 +1099,7 @@ def _(MedicationAdminContinuous, cohort_df):
         columns=['hospitalization_id', 'admin_dttm', 'med_category']
     )
 
-    meds_df = med_table.df.copy()
+    meds_df = remap_to_encounters(med_table.df, encounter_mapping)
     print(f"Medications loaded: {len(meds_df):,} records")
     return (meds_df,)
 
@@ -1100,7 +1177,14 @@ def _(mo):
 
 
 @app.cell
-def _(Labs, apply_outlier_handling, cohort_df):
+def _(
+    Labs,
+    apply_outlier_handling,
+    cohort_df,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load labs data for WBC and creatinine
     print("Loading labs data (WBC, creatinine) using clifpy...")
 
@@ -1108,7 +1192,7 @@ def _(Labs, apply_outlier_handling, cohort_df):
     lab_categories = ['wbc', 'creatinine']
 
     # Extract cohort hospitalization IDs
-    cohort_hosp_ids_labs = cohort_df['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids_labs = source_ids_for_encounters(cohort_df, encounter_mapping)
     print(f"Loading labs for {len(cohort_hosp_ids_labs):,} hospitalizations")
     print(f"Lab categories: {lab_categories}")
 
@@ -1122,6 +1206,7 @@ def _(Labs, apply_outlier_handling, cohort_df):
         columns=['hospitalization_id', 'lab_result_dttm', 'lab_category', 'lab_value_numeric']
     )
 
+    labs_table.df = remap_to_encounters(labs_table.df, encounter_mapping)
     print(f"Labs loaded: {len(labs_table.df):,} records")
 
     # Apply outlier handling using clifpy
@@ -1210,12 +1295,18 @@ def _(mo):
 
 
 @app.cell
-def _(RespiratorySupport, cohort_df):
+def _(
+    RespiratorySupport,
+    cohort_df,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load respiratory support data for NIPPV and HFNO
     print("Loading respiratory support data using clifpy...")
 
     # Extract cohort hospitalization IDs
-    cohort_hosp_ids_resp = cohort_df['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids_resp = source_ids_for_encounters(cohort_df, encounter_mapping)
     print(f"Loading respiratory support for {len(cohort_hosp_ids_resp):,} hospitalizations")
     print("Loading all device categories (no category filter)")
 
@@ -1228,7 +1319,7 @@ def _(RespiratorySupport, cohort_df):
         columns=['hospitalization_id', 'recorded_dttm', 'device_category']
     )
 
-    resp_df = resp_table.df.copy()
+    resp_df = remap_to_encounters(resp_table.df, encounter_mapping)
     print(f"Respiratory support loaded: {len(resp_df):,} records")
 
     # Show device category distribution
@@ -1321,26 +1412,27 @@ def _(mo):
 
 
 @app.cell
-def _(CrrtTherapy, cohort_df):
-    # Load CRRT data
-    print("Loading CRRT data using clifpy...")
-
-    # Extract cohort hospitalization IDs
-    cohort_hosp_ids_crrt = cohort_df['hospitalization_id'].astype(str).unique().tolist()
-    print(f"Loading CRRT for {len(cohort_hosp_ids_crrt):,} hospitalizations")
-
-    # Load CRRT table with hospitalization_id filter
+def _(CrrtTherapy, cohort_df, encounter_mapping, remap_to_encounters):
+    # RUSH stores CRRT IDs numerically, unlike other source tables. Load the
+    # complete table once, canonicalize IDs without float rounding, and share
+    # the mapped records between ICU/AKI features and the later DASC builder.
+    print("Loading and remapping CRRT data for ICU features and DASC...")
     crrt_table = CrrtTherapy.from_file(
         config_path='clif_config.json',
-        filters={
-            'hospitalization_id': cohort_hosp_ids_crrt
-        },
-        columns=['hospitalization_id', 'recorded_dttm', 'blood_flow_rate']
+        columns=[
+            'hospitalization_id', 'recorded_dttm',
+            'blood_flow_rate', 'crrt_mode_category',
+        ]
     )
-
-    crrt_df = crrt_table.df.copy()
-    print(f"CRRT data loaded: {len(crrt_df):,} records")
-    return (crrt_df,)
+    crrt_all_mapped_df = remap_to_encounters(
+        crrt_table.df, encounter_mapping, require_all_mapped=False
+    )
+    cohort_hosp_ids_crrt = set(cohort_df['hospitalization_id'].astype(str))
+    crrt_df = crrt_all_mapped_df.loc[
+        crrt_all_mapped_df['hospitalization_id'].astype(str).isin(cohort_hosp_ids_crrt)
+    ].copy()
+    print(f"CRRT records in selected encounters: {len(crrt_df):,}")
+    return crrt_all_mapped_df, crrt_df
 
 
 @app.cell
@@ -1425,11 +1517,19 @@ def _(mo):
 
 
 @app.cell
-def _(MicrobiologyNonculture, cohort_with_crrt):
+def _(
+    MicrobiologyNonculture,
+    cohort_with_crrt,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load C. diff microbiology data
     print("\n=== Loading C. diff Microbiology Data ===")
 
-    _cohort_hosp_ids_cdiff = cohort_with_crrt['hospitalization_id'].astype(str).unique().tolist()
+    _cohort_hosp_ids_cdiff = source_ids_for_encounters(
+        cohort_with_crrt, encounter_mapping
+    )
 
     cdiff_table = MicrobiologyNonculture.from_file(
         config_path='clif_config.json',
@@ -1441,7 +1541,7 @@ def _(MicrobiologyNonculture, cohort_with_crrt):
         columns=['hospitalization_id', 'result_dttm', 'collect_dttm', 'organism_category', 'result_category']
     )
 
-    cdiff_df = cdiff_table.df.copy()
+    cdiff_df = remap_to_encounters(cdiff_table.df, encounter_mapping)
     print(f"C. diff positive tests loaded: {len(cdiff_df):,} records")
     return (cdiff_df,)
 
@@ -1528,14 +1628,24 @@ def _(mo):
 
 
 @app.cell
-def _(Labs, apply_outlier_handling, cohort_with_cdiff, pd):
+def _(
+    Labs,
+    apply_outlier_handling,
+    cohort_with_cdiff,
+    pd,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Calculate baseline creatinine (measured or estimated)
     print("\n=== AKI Staging: Calculating Baseline Creatinine ===")
     print("Priority: Minimum creatinine from 12 months before ED presentation")
     print("Fallback: Estimated formula (0.74 - 0.2*female + 0.08*Black + 0.003*age)")
 
     # Load creatinine for baseline lookup (12 months before ED)
-    cohort_hosp_ids_baseline = cohort_with_cdiff['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids_baseline = source_ids_for_encounters(
+        cohort_with_cdiff, encounter_mapping
+    )
 
     baseline_cr_table = Labs.from_file(
         config_path='clif_config.json',
@@ -1546,6 +1656,9 @@ def _(Labs, apply_outlier_handling, cohort_with_cdiff, pd):
         columns=['hospitalization_id', 'lab_result_dttm', 'lab_category', 'lab_value_numeric']
     )
 
+    baseline_cr_table.df = remap_to_encounters(
+        baseline_cr_table.df, encounter_mapping
+    )
     apply_outlier_handling(baseline_cr_table)
     baseline_cr_df = baseline_cr_table.df.copy()
     print(f"Creatinine labs loaded for baseline lookup: {len(baseline_cr_df):,} records")
@@ -1625,11 +1738,20 @@ def _(Labs, apply_outlier_handling, cohort_with_cdiff, pd):
 
 
 @app.cell
-def _(Labs, apply_outlier_handling, cohort_with_baseline):
+def _(
+    Labs,
+    apply_outlier_handling,
+    cohort_with_baseline,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load creatinine for AKI window (ICU stay only)
     print("\n=== Loading AKI Window Creatinine (ICU stay only) ===")
 
-    cohort_hosp_ids_aki = cohort_with_baseline['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids_aki = source_ids_for_encounters(
+        cohort_with_baseline, encounter_mapping
+    )
 
     aki_cr_table = Labs.from_file(
         config_path='clif_config.json',
@@ -1640,6 +1762,7 @@ def _(Labs, apply_outlier_handling, cohort_with_baseline):
         columns=['hospitalization_id', 'lab_result_dttm', 'lab_category', 'lab_value_numeric']
     )
 
+    aki_cr_table.df = remap_to_encounters(aki_cr_table.df, encounter_mapping)
     apply_outlier_handling(aki_cr_table)
     aki_cr_df = aki_cr_table.df.copy()
     print(f"Creatinine labs loaded: {len(aki_cr_df):,} records")
@@ -1827,11 +1950,13 @@ def _(cohort_with_aki_cr, pd):
 
 
 @app.cell
-def _(cohort_with_aki_cr):
-    # Extract hospitalization IDs for SOFA table filtering
+def _(cohort_with_aki_cr, encounter_mapping, source_ids_for_encounters):
+    # Extract original source IDs for SOFA table filtering
     print("Extracting hospitalization IDs for SOFA data filtering...")
 
-    sofa_cohort_ids = cohort_with_aki_cr['hospitalization_id'].astype(str).unique().tolist()
+    sofa_cohort_ids = source_ids_for_encounters(
+        cohort_with_aki_cr, encounter_mapping
+    )
 
     print(f"Extracted {len(sofa_cohort_ids):,} hospitalization IDs")
     return (sofa_cohort_ids,)
@@ -1843,10 +1968,25 @@ def _():
 
 
 @app.cell
-def _(co_sofa, sofa_cohort_ids):
+def _(
+    adt_df,
+    co_sofa,
+    hosp_df,
+    patient_df,
+    sofa_cohort_ids,
+    encounter_mapping,
+    remap_to_encounters,
+):
     # Load required tables for SOFA computation
     print("Loading tables for SOFA computation...")
     print("  Tables: Labs, Vitals, PatientAssessments, MedicationAdminContinuous, RespiratorySupport")
+
+    # Prevent create_wide_dataset() from auto-loading raw base tables with
+    # canonical stitched IDs. The wide-dataset path requires table.df only.
+    from types import SimpleNamespace
+    co_sofa.patient = SimpleNamespace(df=patient_df)
+    co_sofa.hospitalization = SimpleNamespace(df=hosp_df)
+    co_sofa.adt = SimpleNamespace(df=adt_df)
 
     # Define columns AND category filters for each table (memory optimization)
     sofa_config = {
@@ -1898,8 +2038,12 @@ def _(co_sofa, sofa_cohort_ids):
             filters=filters,
             columns=table_cols
         )
+        table_object = getattr(co_sofa, table_name)
+        table_object.df = remap_to_encounters(
+            table_object.df, encounter_mapping
+        )
 
-    print("All SOFA tables loaded with category filters")
+    print("All SOFA tables loaded with category filters and stitched-ID remapping")
     return
 
 
@@ -2232,6 +2376,180 @@ def _(Path, cohort_with_sofa):
     print(f"Rows: {len(cohort_with_sofa):,}")
     print(f"Columns: {len(cohort_with_sofa.columns)}")
     print(f"File size: {output_path.stat().st_size / (1024**2):.2f} MB")
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(
+        r"""
+    ## Build Admission-to-Discharge DASC Calendar-Day Input
+
+    This section does not change the cohort or CONSORT counts. It creates one row
+    per `hospitalization_id` and calendar date, starting with the admission date
+    as hospital day 1 and ending with the hospital discharge date.
+
+    - Exact event timestamps must still fall between `admission_dttm` and
+      `discharge_dttm`, so boundary dates may be partial days.
+    - Only the 76 antibiotics in `carry_forward_dosing.csv` are included.
+    - Actual administrations are `given` or `bolus` records with a non-null dose.
+    - Antibiotic columns are 0/1 flags and routes are collapsed.
+    - Creatinine uses daily maximum followed by within-stay LOCF; Cockcroft-Gault
+      CrCl uses the median in-hospital weight.
+    - Daily RRT modes are retained for downstream carry-forward selection.
+    """
+    )
+    return
+
+
+@app.cell
+def _(
+    Labs,
+    Vitals,
+    crrt_all_mapped_df,
+    cohort_with_sofa,
+    apply_outlier_handling,
+    pd,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
+    from clifpy.tables import MedicationAdminIntermittent
+    from dasc_pipeline import load_dasc_reference
+
+    print("=== Preparing DASC Daily Input Sources ===")
+    dasc_reference = load_dasc_reference(
+        'Antibiotic Spectrum/carry_forward_dosing.csv'
+    )
+    _dasc_antibiotics = (
+        dasc_reference['med_category'].drop_duplicates().tolist()
+    )
+    dasc_hosp_ids = source_ids_for_encounters(cohort_with_sofa, encounter_mapping)
+
+    dasc_meds_table = MedicationAdminIntermittent.from_file(
+        config_path='clif_config.json',
+        filters={
+            'hospitalization_id': dasc_hosp_ids,
+            'med_category': _dasc_antibiotics,
+            'mar_action_category': ['given', 'bolus'],
+        },
+        columns=[
+            'hospitalization_id',
+            'admin_dttm',
+            'med_category',
+            'med_dose',
+            'mar_action_category',
+        ],
+    )
+    dasc_meds_df = remap_to_encounters(dasc_meds_table.df, encounter_mapping)
+    print(f"DASC qualifying medication rows: {len(dasc_meds_df):,}")
+
+    dasc_creatinine_table = Labs.from_file(
+        config_path='clif_config.json',
+        filters={
+            'hospitalization_id': dasc_hosp_ids,
+            'lab_category': ['creatinine'],
+        },
+        columns=[
+            'hospitalization_id',
+            'lab_result_dttm',
+            'lab_category',
+            'lab_value_numeric',
+        ],
+    )
+    dasc_creatinine_table.df = remap_to_encounters(
+        dasc_creatinine_table.df, encounter_mapping
+    )
+    apply_outlier_handling(dasc_creatinine_table)
+    dasc_creatinine_df = dasc_creatinine_table.df.copy()
+    print(f"DASC creatinine rows after outlier handling: {len(dasc_creatinine_df):,}")
+
+    dasc_weight_table = Vitals.from_file(
+        config_path='clif_config.json',
+        filters={
+            'hospitalization_id': dasc_hosp_ids,
+            'vital_category': ['weight_kg'],
+        },
+        columns=[
+            'hospitalization_id',
+            'recorded_dttm',
+            'vital_category',
+            'vital_value',
+        ],
+    )
+    dasc_weight_table.df = remap_to_encounters(
+        dasc_weight_table.df, encounter_mapping
+    )
+    apply_outlier_handling(dasc_weight_table)
+    dasc_weight_df = dasc_weight_table.df.copy()
+    print(f"DASC weight rows after outlier handling: {len(dasc_weight_df):,}")
+
+    # Reuse the numeric-safe mapped CRRT table created for ICU/AKI features.
+    # Filter to selected canonical encounters before entering the DASC builder.
+    dasc_encounter_ids = set(cohort_with_sofa['hospitalization_id'].astype(str))
+    dasc_crrt_mode_df = crrt_all_mapped_df.loc[
+        crrt_all_mapped_df['hospitalization_id'].astype(str).isin(dasc_encounter_ids),
+        ['hospitalization_id', 'recorded_dttm', 'crrt_mode_category'],
+    ].copy()
+    print(f"DASC CRRT source rows: {len(dasc_crrt_mode_df):,}")
+
+    return (
+        dasc_creatinine_df,
+        dasc_crrt_mode_df,
+        dasc_meds_df,
+        dasc_reference,
+        dasc_weight_df,
+    )
+
+
+@app.cell
+def _(
+    Path,
+    adt_df,
+    cohort_with_sofa,
+    dasc_creatinine_df,
+    dasc_crrt_mode_df,
+    dasc_meds_df,
+    dasc_reference,
+    dasc_weight_df,
+    json,
+):
+    from dasc_pipeline import build_dasc_daily_input, validate_dasc_daily_input
+
+    print("=== Building DASC Admission-to-Discharge Daily Input ===")
+    dasc_daily_input = build_dasc_daily_input(
+        cohort_df=cohort_with_sofa,
+        meds_df=dasc_meds_df,
+        creatinine_df=dasc_creatinine_df,
+        weight_df=dasc_weight_df,
+        crrt_df=dasc_crrt_mode_df,
+        reference=dasc_reference,
+        adt_df=adt_df,
+    )
+    _dasc_antibiotics = dasc_reference['med_category'].drop_duplicates().tolist()
+    dasc_input_qc = validate_dasc_daily_input(
+        dasc_daily_input,
+        _dasc_antibiotics,
+        cohort_with_sofa['hospitalization_id'].astype(str).tolist(),
+    )
+
+    dasc_input_path = Path('PHI_DATA/dasc_calendar_day_input.parquet')
+    dasc_daily_input.to_parquet(dasc_input_path, index=False)
+    with open('PHI_DATA/dasc_daily_input_qc.json', 'w') as dasc_qc_file:
+        json.dump(dasc_input_qc, dasc_qc_file, indent=2)
+
+    print(f"DASC daily input saved: {dasc_input_path}")
+    print(f"  Rows (calendar patient-days): {len(dasc_daily_input):,}")
+    print(f"  Hospitalizations: {dasc_daily_input['hospitalization_id'].nunique():,}")
+    print(f"  Antibiotic columns: {len(_dasc_antibiotics)}")
+    print("QC summary (aggregate counts only):")
+    print(json.dumps(dasc_input_qc, indent=2))
+    return dasc_daily_input, dasc_input_qc
+
+
+@app.cell
+def _(dasc_daily_input):
+    dasc_daily_input
     return
 
 

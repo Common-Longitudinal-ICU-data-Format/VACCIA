@@ -14,35 +14,22 @@ def _():
 def _(mo):
     mo.md(
         r"""
-    # Days of Therapy (DOT) Analysis
+    # Calendar-Day DOT and DASC Analysis
 
-    This notebook calculates **Days of Therapy (DOT)** metrics for antimicrobial consumption analysis.
+    This notebook uses the validated `01_cohort.py` daily input covering stitched
+    encounter admission through discharge. Hospital day 1 is the admission calendar
+    date; there are no rolling 24-hour ICU windows. Ordered daily ADT location
+    categories can optionally filter patient-days after full-sequence DASC processing.
 
-    ## Objective
-    Calculate DOT metrics using:
-    - ICU cohort from `01_cohort.py`
-    - Intermittent antibiotic administrations
-    - Antibiotic spectrum scoring reference
+    ## Measures
+    - **DOT:** calendar dates with actual `given`/`bolus` administrations.
+    - **Daily DASC:** summed ASC scores after renal carry-forward and sustained-switch suppression.
+    - **Patient-days:** observed hospital calendar dates.
+    - **AFD:** calendar dates with an empty effective regimen.
+    - **Raw DASC:** actual-administration-only spectrum score, retained for audit.
 
-    ## DOT Metrics Calculated
-    **Patient-level:**
-    - Total DOT (unique calendar days with any antibiotic)
-    - Total antibiotic doses administered
-    - Number of unique antibiotics used
-    - First/last antibiotic day
-    - Therapy duration (calendar days)
-    - Spectrum-weighted DOT
-    - Mean/max spectrum score
-
-    **Antibiotic-level:**
-    - Total DOT by antibiotic category
-    - Number of patients receiving each antibiotic
-    - Total doses by antibiotic
-    - Mean spectrum score by antibiotic
-
-    **Cohort-level:**
-    - DOT per 1000 patient-days
-    - Mean/median DOT per admission
+    The 76 antibiotic columns and all renal/RRT carry-forward decisions are driven
+    by `Antibiotic Spectrum/carry_forward_dosing.csv`.
     """
     )
     return
@@ -58,14 +45,22 @@ def _(mo):
 def _():
     import pandas as pd
     import numpy as np
+    import sys
+    from pathlib import Path
+    if str(Path.cwd()) not in sys.path:
+        sys.path.insert(0, str(Path.cwd()))
     from clifpy.tables import MedicationAdminIntermittent, HospitalDiagnosis
     from clifpy.utils.comorbidity import calculate_elix, calculate_cci
-    from pathlib import Path
+    from encounter_pipeline import (
+        load_encounter_mapping,
+        remap_to_encounters,
+        source_ids_for_encounters,
+    )
     import warnings
     import json
     warnings.filterwarnings('ignore')
 
-    print("=== Days of Therapy (DOT) Analysis ===")
+    print("=== Calendar-Day DOT & DASC Analysis ===")
     print("Setting up environment...")
 
     # Load site name from config
@@ -80,9 +75,12 @@ def _():
         calculate_cci,
         calculate_elix,
         json,
+        load_encounter_mapping,
         np,
         pd,
+        remap_to_encounters,
         site_name,
+        source_ids_for_encounters,
     )
 
 
@@ -93,12 +91,13 @@ def _(mo):
 
 
 @app.cell
-def _(Path, pd):
+def _(Path, load_encounter_mapping, pd):
     # Load cohort from 01_cohort.py output
     print("Loading ICU cohort...")
 
     cohort_path = Path('PHI_DATA/cohort_icu_first_stay.parquet')
     cohort_df = pd.read_parquet(cohort_path)
+    encounter_mapping = load_encounter_mapping()
 
     # Strip timezone info from datetime columns (keep local time, remove timezone awareness)
     cohort_df['start_dttm'] = cohort_df['start_dttm'].dt.tz_localize(None)
@@ -112,7 +111,7 @@ def _(Path, pd):
     # Extract key columns for filtering
     cohort_ids = cohort_df['hospitalization_id'].astype(str).unique().tolist()
     print(f"  Cohort IDs extracted: {len(cohort_ids):,}")
-    return cohort_df, cohort_ids
+    return cohort_df, cohort_ids, encounter_mapping
 
 
 @app.cell(hide_code=True)
@@ -122,12 +121,18 @@ def _(mo):
 
 
 @app.cell
-def _(HospitalDiagnosis, cohort_df):
+def _(
+    HospitalDiagnosis,
+    cohort_df,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load hospital diagnosis data for comorbidity calculation
     print("\n=== Comorbidity Score Calculation ===")
     print("Loading hospital diagnosis data...")
 
-    cohort_hosp_ids_dx = cohort_df['hospitalization_id'].astype(str).unique().tolist()
+    cohort_hosp_ids_dx = source_ids_for_encounters(cohort_df, encounter_mapping)
 
     hosp_dx_table = HospitalDiagnosis.from_file(
         config_path='clif_config.json',
@@ -137,6 +142,7 @@ def _(HospitalDiagnosis, cohort_df):
         columns=['hospitalization_id', 'diagnosis_code', 'diagnosis_code_format']
     )
 
+    hosp_dx_table.df = remap_to_encounters(hosp_dx_table.df, encounter_mapping)
     print(f"Hospital diagnosis data loaded: {len(hosp_dx_table.df):,} records")
     print(f"  Unique hospitalizations: {hosp_dx_table.df['hospitalization_id'].nunique():,}")
     print(f"  ICD10CM codes: {(hosp_dx_table.df['diagnosis_code_format'] == 'ICD10CM').sum():,}")
@@ -235,477 +241,218 @@ def _(cci_results, cohort_df, elix_results, pd):
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(r"""## Load Antibiotic Spectrum Scoring""")
-    return
-
-
-@app.cell
-def _(pd):
-    # Load antibiotic spectrum scoring (pre-cleaned CSV)
-    print("Loading antibiotic spectrum scoring...")
-
-    abx_spectrum = pd.read_csv('antibiotic_spectrum_scoring.csv')
-
-    # Clean column names (strip whitespace)
-    abx_spectrum.columns = abx_spectrum.columns.str.strip()
-
-    # Remove any rows with null values
-    abx_spectrum = abx_spectrum.dropna()
-
-    # Rename columns for consistency
-    abx_spectrum = abx_spectrum.rename(columns={
-        'Antibiotic': 'med_category',
-        'Score': 'spectrum_score'
-    })
-
-    print(f"Antibiotic spectrum scoring loaded: {len(abx_spectrum)} antibiotics")
-    print(f"  Spectrum score range: {abx_spectrum['spectrum_score'].min()} - {abx_spectrum['spectrum_score'].max()}")
-
-    # Extract antibiotic list for filtering medications
-    antibiotic_filter_list = abx_spectrum['med_category'].str.strip().tolist()
-
-    print(f"  Antibiotic categories for filtering: {len(antibiotic_filter_list)}")
-
-    # Show sample
-    print("\n=== Sample Antibiotic Spectrum Scores ===")
-    print(abx_spectrum.sort_values('spectrum_score', ascending=False).head(10).to_string(index=False))
-    return abx_spectrum, antibiotic_filter_list
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""## Load Medication Administration Intermittent""")
-    return
-
-
-@app.cell
-def _(MedicationAdminIntermittent, antibiotic_filter_list, cohort_ids):
-    # Load medication_admin_intermittent table with category filters
-    print("Loading medication_admin_intermittent table...")
-    print(f"  Filters:")
-    print(f"    - Hospitalization IDs: {len(cohort_ids):,}")
-    print(f"    - Antibiotic categories: {len(antibiotic_filter_list)}")
-
-    meds_intermittent_table = MedicationAdminIntermittent.from_file(
-        config_path='clif_config.json',
-        filters={
-            'hospitalization_id': cohort_ids,
-            'med_category': antibiotic_filter_list
-        },
-        columns=[
-            'hospitalization_id',
-            'admin_dttm',
-            'med_category',
-            'med_route_category',
-            'med_dose',
-            'med_dose_unit'
-        ]
-    )
-
-    meds_intermittent_df = meds_intermittent_table.df.copy()
-
-    # Strip timezone info from datetime column (keep local time, remove timezone awareness)
-    meds_intermittent_df['admin_dttm'] = meds_intermittent_df['admin_dttm'].dt.tz_localize(None)
-
-    print(f"Medication administrations loaded: {len(meds_intermittent_df):,} records")
-    print(f"  Unique patients: {meds_intermittent_df['hospitalization_id'].nunique():,}")
-    print(f"  Unique antibiotics: {meds_intermittent_df['med_category'].nunique()}")
-    print(f"  Date range: {meds_intermittent_df['admin_dttm'].min()} to {meds_intermittent_df['admin_dttm'].max()}")
-    return (meds_intermittent_df,)
-
-
-@app.cell
-def _(antibiotic_filter_list, meds_intermittent_df):
-    # Compare antibiotics in CSV vs medication data
-    print("\n=== Antibiotic Reference Table Coverage ===")
-
-    # Get unique antibiotics found in medication data
-    antibiotics_found_in_meds = set(meds_intermittent_df['med_category'].unique())
-    antibiotics_in_csv = set(antibiotic_filter_list)
-
-    # Find antibiotics in CSV but NOT in medication data
-    antibiotics_not_found = antibiotics_in_csv - antibiotics_found_in_meds
-
-    # Statistics
-    total_csv_antibiotics = len(antibiotics_in_csv)
-    total_found_antibiotics = len(antibiotics_found_in_meds)
-    total_not_found = len(antibiotics_not_found)
-
-    print(f"  Total antibiotics in CSV reference table: {total_csv_antibiotics}")
-    print(f"  Antibiotics found in medication data: {total_found_antibiotics}")
-    print(f"  Antibiotics in CSV but NOT found in data: {total_not_found} ({100*total_not_found/total_csv_antibiotics:.1f}%)")
-
-    if total_not_found > 0:
-        print(f"\n=== Antibiotics from CSV Not Found in Medication Data ===")
-        for abx_name in sorted(antibiotics_not_found):
-            print(f"  - {abx_name}")
-    else:
-        print("\nAll antibiotics in CSV were found in medication data")
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""## Filter to ICU Stay Window""")
-    return
-
-
-@app.cell
-def _(cohort_with_comorbidity, meds_intermittent_df, pd):
-    # Filter medication administrations to ICU stay windows
-    print("Filtering medications to ICU stay windows...")
-
-    # Merge with cohort to get start_dttm and end_dttm
-    meds_with_windows = pd.merge(
-        meds_intermittent_df,
-        cohort_with_comorbidity[['hospitalization_id', 'start_dttm', 'end_dttm']],
-        on='hospitalization_id',
-        how='inner'
-    )
-
-    # Filter to ICU window: start_dttm <= admin_dttm <= end_dttm
-    meds_icu_window = meds_with_windows[
-        (meds_with_windows['admin_dttm'] >= meds_with_windows['start_dttm']) &
-        (meds_with_windows['admin_dttm'] <= meds_with_windows['end_dttm'])
-    ].copy()
-
-    print(f"Medications filtered to ICU windows: {len(meds_icu_window):,} records")
-    print(f"  Unique patients with antibiotics: {meds_icu_window['hospitalization_id'].nunique():,}")
-    print(f"  Records removed (outside ICU window): {len(meds_with_windows) - len(meds_icu_window):,}")
-    return (meds_icu_window,)
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""## Prepare Data for Analysis""")
-    return
-
-
-@app.cell
-def _():
-    import polars as pl
-    from tqdm import tqdm
-    from datetime import timedelta
-    import matplotlib.pyplot as plt
-    import scipy.interpolate
-
-    print("Loading analysis libraries...")
-    return pl, plt, scipy, timedelta, tqdm
-
-
-@app.cell
-def _(cohort_with_comorbidity, meds_icu_window, pl):
-    # Prepare data structures
-    print("Preparing data for analysis...")
-
-    # Cohort
-    cohort_pl = pl.DataFrame(cohort_with_comorbidity)
-
-    # Medications
-    meds_pl = pl.DataFrame(meds_icu_window)
-
-    print(f"Data prepared")
-    print(f"  Cohort shape: {cohort_pl.shape}")
-    print(f"  Medications shape: {meds_pl.shape}")
-    return cohort_pl, meds_pl
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""## Create 24-Hour Windows""")
-    return
-
-
-@app.cell
-def _(cohort_pl, pl, timedelta, tqdm):
-    # Create 24-hour windows for each hospitalization
-    print("Creating 24-hour windows for each hospitalization...")
-
-    # Example: Patient admitted 2024-01-15 08:00, discharged 2024-01-17 14:00
-    #   Window 0: 2024-01-15 08:00 → 2024-01-16 08:00 (24 hours)
-    #   Window 1: 2024-01-16 08:00 → 2024-01-17 08:00 (24 hours)
-    #   Window 2: 2024-01-17 08:00 → 2024-01-17 14:00 (6 hours, capped at end_dttm)
-    #   Total: 3 windows = 3 patient-days
-
-    window_data = []
-
-    for row in tqdm(cohort_pl.iter_rows(named=True), total=len(cohort_pl), desc="Creating windows"):
-        _hosp_id = row['hospitalization_id']
-        _start = row['start_dttm']
-        _end = row['end_dttm']
-
-        # Generate 24-hour windows
-        _current = _start
-        _win_num = 0
-
-        while _current < _end:
-            _win_end = min(_current + timedelta(hours=24), _end)
-
-            window_data.append({
-                'hospitalization_id': _hosp_id,
-                'window_num': _win_num,
-                'window_start': _current,
-                'window_end': _win_end,
-                'window_hours': (_win_end - _current).total_seconds() / 3600
-            })
-
-            _current = _win_end
-            _win_num += 1
-
-    # Create Polars DataFrame
-    windows_pl = pl.DataFrame(window_data)
-
-    print(f"Created {len(windows_pl):,} 24-hour windows")
-    print(f"  Total hospitalizations: {windows_pl['hospitalization_id'].n_unique():,}")
-    print(f"  Average windows per hospitalization: {len(windows_pl) / windows_pl['hospitalization_id'].n_unique():.1f}")
-    print(f"  Total Patient-Days: {len(windows_pl):,}")
-    return (windows_pl,)
-
-
-@app.cell(hide_code=True)
-def _(mo):
     mo.md(
         r"""
-    ## Calculate DOT per Antibiotic
+    ## Load Calendar-Day Input and Run DASC Regimens
 
-    ### Overview
-    For each hospitalization, we calculate **Days of Therapy (DOT)** for each antibiotic by counting how many 24-hour windows contain at least one dose of that antibiotic.
-
-    ### What is a "Day"?
-    A "day" is defined as a 24-hour window starting from ICU admission. For example:
-    - Window 0 = First 24 hours (ICU Day 0)
-    - Window 1 = Second 24 hours (ICU Day 1)
-    - And so on...
-
-    If an antibiotic is given at any time during a window, that counts as 1 day of therapy for that antibiotic.
-
-    ### Antibiotic-Free Days
-    We also track days where no antibiotics were given. This helps measure antibiotic stewardship.
-
-    ### Output Format
-    Patient-level table showing DOT for each antibiotic:
-
-    **Example:**
-    ```
-    hospitalization_id | antibiotic              | dot
-    -------------------|-------------------------|----
-    12345             | Vancomycin              | 5
-    12345             | Piperacillin-Tazobactam | 3
-    12345             | ANTIBIOTIC_FREE         | 2
-    67890             | Ceftriaxone             | 1
-    ```
-
-    This means patient 12345 received Vancomycin for 5 days, Piperacillin-Tazobactam for 3 days, and had 2 days without any antibiotics during their ICU stay.
+    `01_cohort.py` has already constructed one row per hospitalization/calendar
+    date from admission through discharge. DOT remains based on observed
+    administration days; daily DASC is based on the effective regimen after
+    renal carry-forward and sustained-switch suppression.
     """
     )
     return
 
 
 @app.cell
-def _(abx_spectrum, cohort_with_comorbidity, meds_pl, pl, tqdm, windows_pl):
-    # ============================================================
-    # INITIALIZE DATA STRUCTURES AND LOOKUP TABLES
-    # ============================================================
+def _(Path, cohort_ids, pd):
+    from dasc_pipeline import (
+        get_antibiotic_metadata,
+        load_dasc_reference,
+        run_dasc_regimens,
+        validate_dasc_daily_input,
+    )
 
-    print("Calculating DOT and Daily ASC for each antibiotic...")
+    print("Loading DASC calendar-day input...")
+    dasc_daily_input = pd.read_parquet(
+        Path('PHI_DATA/dasc_calendar_day_input.parquet')
+    )
+    dasc_reference = load_dasc_reference(
+        'Antibiotic Spectrum/carry_forward_dosing.csv'
+    )
+    _dasc_antibiotics = (
+        dasc_reference['med_category'].drop_duplicates().tolist()
+    )
+    dasc_input_qc = validate_dasc_daily_input(
+        dasc_daily_input, _dasc_antibiotics, cohort_ids
+    )
+    print(f"  Hospitalizations: {dasc_input_qc['n_hospitalizations']:,}")
+    print(f"  Calendar patient-days: {dasc_input_qc['n_calendar_days']:,}")
+    print(f"  Actual antibiotic administration-days: "
+          f"{dasc_input_qc['total_antibiotic_administration_days']:,}")
 
-    # Get unique antibiotics from the spectrum scoring
-    all_antibiotics = abx_spectrum['med_category'].str.strip().tolist()
+    abx_spectrum = get_antibiotic_metadata(dasc_reference)[
+        ['med_category', 'asc_score']
+    ].rename(columns={'asc_score': 'spectrum_score'})
 
-    # Create spectrum score lookup dictionary for ASC calculation
-    spectrum_lookup = dict(zip(
-        abx_spectrum['med_category'].str.strip(),
-        abx_spectrum['spectrum_score']
-    ))
+    print("Running renal carry-forward and DASC regimen suppression...")
+    dasc_daily_regimens = run_dasc_regimens(
+        dasc_daily_input, dasc_reference
+    )
+    print(f"  Daily effective regimens created: {len(dasc_daily_regimens):,}")
+    print(f"  Sustained-switch suppression days: "
+          f"{dasc_daily_regimens['suppressed_by_switch'].ne('').sum():,}")
+    print(f"  Days containing an explicit one-day CFD fallback administration: "
+          f"{dasc_daily_regimens['n_cfd_fallback_administrations'].gt(0).sum():,}")
 
-    print(f"  Antibiotics to track: {len(all_antibiotics)}")
-    print(f"  Spectrum scores loaded: {len(spectrum_lookup)}")
+    if dasc_daily_regimens.duplicated(
+        ['hospitalization_id', 'calendar_date']
+    ).any():
+        raise ValueError("DASC regimen output has duplicate hospitalization/date rows")
 
-    # Initialize result lists
-    dot_results = []
-    daily_asc_results = []
+    # Persist the expensive regimen result before aggregate summaries so it is
+    # available for audit even if a downstream summary/export step fails.
+    dasc_daily_regimens.to_parquet(
+        Path('PHI_DATA/dasc_daily_regimens.parquet'), index=False
+    )
+    return (
+        abx_spectrum,
+        dasc_daily_input,
+        dasc_daily_regimens,
+        dasc_reference,
+    )
 
-    # Group windows by hospitalization for faster processing
-    hosp_windows = windows_pl.group_by('hospitalization_id').agg([
-        pl.col('window_num'),
-        pl.col('window_start'),
-        pl.col('window_end')
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""## Filter Patient-Days by ADT Location Category""")
+    return
+
+
+@app.cell
+def _(dasc_daily_input, mo):
+    from dasc_pipeline import location_filter_options
+
+    location_options = location_filter_options(dasc_daily_input)
+    location_filter = mo.ui.multiselect(
+        options=location_options,
+        value=[],
+        label=(
+            "ADT location categories (empty = all patient-days; selections use OR; "
+            "any ordered location position matches)"
+        ),
+        full_width=True,
+    )
+    mo.vstack([
+        mo.md(
+            "Filtering occurs **after** full-encounter renal carry-forward and "
+            "DASC suppression, so cross-day regimen rules are not interrupted."
+        ),
+        location_filter,
     ])
+    return location_filter, location_options
 
-    print(f"\nProcessing {len(hosp_windows):,} hospitalizations...")
 
-    # ============================================================
-    # MAIN LOOP: PROCESS EACH HOSPITALIZATION
-    # ============================================================
+@app.cell
+def _(
+    cohort_with_comorbidity,
+    dasc_daily_input,
+    dasc_daily_regimens,
+    location_filter,
+):
+    from dasc_pipeline import filter_daily_by_location
 
-    for hosp_row in tqdm(hosp_windows.iter_rows(named=True), total=len(hosp_windows), desc="Calculating DOT & ASC"):
-        h_id = hosp_row['hospitalization_id']
-
-        # Get all medications for this hospitalization
-        h_meds = meds_pl.filter(pl.col('hospitalization_id') == h_id)
-
-        # Note: We process ALL hospitalizations, even those with no antibiotics
-        # If h_meds is empty, all windows will be counted as antibiotic-free days
-
-        # Get windows for this hospitalization
-        h_window_nums = hosp_row['window_num']
-        h_window_starts = hosp_row['window_start']
-        h_window_ends = hosp_row['window_end']
-
-        # Initialize DOT counter for each antibiotic
-        h_antibiotic_dot = {abx: 0 for abx in all_antibiotics}
-        h_antibiotic_free_days = 0
-
-        # --------------------------------------------------------
-        # INNER LOOP: PROCESS EACH 24-HOUR WINDOW
-        # --------------------------------------------------------
-
-        for w_idx in range(len(h_window_nums)):
-            w_num = h_window_nums[w_idx]
-            w_start = h_window_starts[w_idx]
-            w_end = h_window_ends[w_idx]
-
-            # Filter medications in this window
-            w_meds = h_meds.filter(
-                (pl.col('admin_dttm') >= w_start) &
-                (pl.col('admin_dttm') <= w_end)
-            )
-
-            # Track if any antibiotic was given in this window
-            w_has_antibiotic = False
-
-            # --------------------------------------------------------
-            # CALCULATE DOT (Days of Therapy)
-            # --------------------------------------------------------
-
-            # Check each antibiotic for DOT counting
-            for abx_cat in all_antibiotics:
-                abx_in_win = w_meds.filter(
-                    pl.col('med_category') == abx_cat
-                )
-
-                # Check if at least one non-null dose exists
-                if len(abx_in_win) > 0:
-                    has_dose = abx_in_win.filter(
-                        pl.col('med_dose').is_not_null()
-                    )
-
-                    if len(has_dose) > 0:
-                        h_antibiotic_dot[abx_cat] += 1
-                        w_has_antibiotic = True
-
-            # Count antibiotic-free days
-            if not w_has_antibiotic:
-                h_antibiotic_free_days += 1
-
-            # --------------------------------------------------------
-            # CALCULATE DAILY ASC (Antibiotic Spectrum Coverage)
-            # --------------------------------------------------------
-
-            # Get unique antibiotics used in this window (with non-null doses)
-            w_meds_with_dose = w_meds.filter(pl.col('med_dose').is_not_null())
-            antibiotics_in_window = w_meds_with_dose['med_category'].unique().to_list()
-
-            # Sum spectrum scores for all antibiotics used in this window
-            daily_asc = sum(
-                spectrum_lookup.get(abx.strip(), 0)
-                for abx in antibiotics_in_window
-            )
-
-            # Store daily ASC result
-            daily_asc_results.append({
-                'hospitalization_id': h_id,
-                'window_num': w_num,
-                'daily_asc': daily_asc
-            })
-
-        # --------------------------------------------------------
-        # STORE RESULTS FOR THIS HOSPITALIZATION
-        # --------------------------------------------------------
-
-        # Store DOT results for this hospitalization
-        for abx_cat, dot_count in h_antibiotic_dot.items():
-            if dot_count > 0:  # Only store if DOT > 0 to save space
-                dot_results.append({
-                    'hospitalization_id': h_id,
-                    'antibiotic': abx_cat,
-                    'dot': dot_count
-                })
-
-        # Store antibiotic-free days
-        dot_results.append({
-            'hospitalization_id': h_id,
-            'antibiotic': 'ANTIBIOTIC_FREE',
-            'dot': h_antibiotic_free_days
-        })
-
-    # ============================================================
-    # CREATE DOT DATAFRAMES
-    # ============================================================
-
-    # Create DOT DataFrame (long format)
-    dot_long_pl = pl.DataFrame(dot_results)
-
-    print(f"\nDOT calculation complete")
-    print(f"  Total DOT records: {len(dot_long_pl):,}")
-    print(f"  Unique hospitalizations with antibiotics: {dot_long_pl.filter(pl.col('antibiotic') != 'ANTIBIOTIC_FREE')['hospitalization_id'].n_unique():,}")
-
-    # Calculate Patient-Days (PD) per hospitalization
-    print("\nCalculating Patient-Days per hospitalization...")
-    pd_per_hosp = (
-        windows_pl
-        .group_by('hospitalization_id')
-        .agg(pl.col('window_num').count().alias('PD'))
+    selected_locations = list(location_filter.value)
+    analysis_daily_input = filter_daily_by_location(
+        dasc_daily_input, selected_locations
+    )
+    analysis_daily_regimens = filter_daily_by_location(
+        dasc_daily_regimens, selected_locations
+    )
+    keys = ["hospitalization_id", "calendar_date"]
+    if analysis_daily_input.empty:
+        raise ValueError("The selected ADT location filter produced no patient-days")
+    if not analysis_daily_input[keys].reset_index(drop=True).equals(
+        analysis_daily_regimens[keys].reset_index(drop=True)
+    ):
+        raise ValueError("Filtered DOT and DASC daily keys do not align")
+    selected_encounter_ids = analysis_daily_input["hospitalization_id"].unique()
+    analysis_cohort = cohort_with_comorbidity.loc[
+        cohort_with_comorbidity["hospitalization_id"].isin(selected_encounter_ids)
+    ].copy()
+    analysis_filter_qc = {
+        "selected_locations": selected_locations,
+        "filter_description": (
+            "All patient-days" if not selected_locations
+            else "Patient-days with any selected category in any ordered ADT position"
+        ),
+        "n_selected_patient_days": int(len(analysis_daily_input)),
+        "n_total_patient_days": int(len(dasc_daily_input)),
+        "n_selected_encounters": int(len(selected_encounter_ids)),
+        "n_total_encounters": int(cohort_with_comorbidity["hospitalization_id"].nunique()),
+    }
+    print(f"ADT location filter: {selected_locations or 'ALL'}")
+    print(
+        f"  Selected {len(analysis_daily_input):,}/{len(dasc_daily_input):,} "
+        f"patient-days in {len(selected_encounter_ids):,} encounters"
+    )
+    return (
+        analysis_cohort,
+        analysis_daily_input,
+        analysis_daily_regimens,
+        analysis_filter_qc,
+        selected_locations,
     )
 
-    print(f"Patient-Days calculated for {len(pd_per_hosp):,} hospitalizations")
 
-    # Pivot DOT data from long to wide format
-    print("\nPivoting DOT data to wide format...")
-    dot_wide_pl = (
-        dot_long_pl
-        .pivot(
-            index='hospitalization_id',
-            columns='antibiotic',
-            values='dot',
-            aggregate_function='first'
-        )
-        .fill_null(0)  # Fill missing antibiotics with 0
+@app.cell
+def _():
+    import polars as pl
+    import matplotlib.pyplot as plt
+    import scipy.interpolate
+
+    print("Loading analysis libraries...")
+    return pl, plt, scipy
+
+
+@app.cell
+def _(analysis_cohort, analysis_daily_input, analysis_daily_regimens, dasc_reference, pd, pl):
+    from dasc_pipeline import calculate_daily_dot, get_location_columns
+
+    print("Calculating actual calendar-day DOT and effective-regimen AFD...")
+    _dasc_antibiotics = dasc_reference['med_category'].drop_duplicates().tolist()
+    dot_pandas = calculate_daily_dot(
+        analysis_daily_input, analysis_daily_regimens, dasc_reference
     )
-
-    # Join with Patient-Days
-    dot_hospital_level = (
-        dot_wide_pl
-        .join(pd_per_hosp, on='hospitalization_id', how='left')
+    dot_pandas = dot_pandas.merge(
+        analysis_cohort[['patient_id', 'hospitalization_id']],
+        on='hospitalization_id',
+        how='left',
+        validate='one_to_one',
     )
+    dot_pandas = dot_pandas[
+        ['patient_id', 'hospitalization_id', 'PD']
+        + _dasc_antibiotics
+        + ['ANTIBIOTIC_FREE']
+    ]
+    dot_hospital_level = pl.DataFrame(dot_pandas)
 
-    # Join with patient_id from cohort
-    cohort_pl_for_join = pl.DataFrame(cohort_with_comorbidity[['patient_id', 'hospitalization_id']])
-    dot_hospital_level = (
-        dot_hospital_level
-        .join(cohort_pl_for_join, on='hospitalization_id', how='left')
-        # Reorder columns: patient_id, hospitalization_id, PD, then all antibiotics
-        .select([
-            'patient_id',
-            'hospitalization_id',
-            'PD'
-        ] + [col for col in dot_hospital_level.columns if col not in ['patient_id', 'hospitalization_id', 'PD']])
+    daily_columns = [
+        'hospitalization_id',
+        'calendar_date',
+        'hospital_day',
+        'n_locations',
+        *get_location_columns(analysis_daily_regimens),
+        'daily_asc',
+        'raw_dasc',
+        'cumulative_dasc',
+        'dasc_delta',
+        'broadness_action',
+        'drug_changed',
+        'administered_regimen',
+        'effective_regimen',
+        'sustained_initiations',
+        'suppressed_by_switch',
+        'antibiotic_free_day',
+        'n_carried_forward_antibiotics',
+        'n_cfd_fallback_administrations',
+    ]
+    daily_asc_patient_level = pl.DataFrame(
+        analysis_daily_regimens[daily_columns]
     )
-
-    print(f"Hospital-level table created")
-    print(f"  Shape: {dot_hospital_level.shape}")
-    print(f"  Columns: {len(dot_hospital_level.columns)} (patient_id, hospitalization_id, PD, + {len(dot_hospital_level.columns)-3} antibiotics)")
-
-    # ============================================================
-    # CREATE DAILY ASC DATAFRAMES
-    # ============================================================
-
-    # Create Polars DataFrame for daily ASC
-    daily_asc_patient_level = pl.DataFrame(daily_asc_results)
-
-    print(f"\nDaily ASC calculated")
-    print(f"  Total records: {len(daily_asc_patient_level):,}")
-    print(f"  Unique hospitalizations: {daily_asc_patient_level['hospitalization_id'].n_unique():,}")
+    print(f"  Hospital-level DOT rows: {len(dot_hospital_level):,}")
+    print(f"  Total calendar patient-days: {dot_hospital_level['PD'].sum():,}")
+    print(f"  Daily regimen rows: {len(daily_asc_patient_level):,}")
     return daily_asc_patient_level, dot_hospital_level
 
 
@@ -713,32 +460,10 @@ def _(abx_spectrum, cohort_with_comorbidity, meds_pl, pl, tqdm, windows_pl):
 def _(mo):
     mo.md(
         r"""
-    ## Calculate Antibiotic-Level DOT per 1000 Patient-Days
+    ## Antibiotic-Level DOT per 1,000 Calendar Patient-Days
 
-    ### Overview
-    This section calculates **antibiotic-level metrics** to quantify consumption rates for each individual antibiotic across the entire cohort.
-
-    ### Formula (Step 2 from README)
-    ```
-    DOT per 1000 PD = (Total DOT for antibiotic / Total PD) × 1000
-    ```
-
-    Where:
-    - **Total DOT for antibiotic**: Sum of DOT values for that antibiotic across all hospitalizations
-    - **Total PD**: Sum of all Patient-Days (number of 24-hour windows) across all hospitalizations
-
-    ### Purpose
-    - Standardizes antibiotic consumption rates across hospitals with different patient volumes
-    - Enables fair comparison of antibiotic usage patterns
-    - Identifies which antibiotics are most commonly used in the ICU
-
-    ### Example
-    If Vancomycin has:
-    - Total DOT = 5,000 days (summed across all hospitalizations)
-    - Total PD = 50,000 patient-days
-    - DOT per 1000 PD = (5,000 / 50,000) × 1000 = 100
-
-    This means: For every 1000 patient-days in the ICU, Vancomycin is administered on 100 days.
+    DOT is the number of calendar dates with at least one qualifying actual
+    administration of that antibiotic. Carry-forward does not inflate DOT.
     """
     )
     return
@@ -746,154 +471,61 @@ def _(mo):
 
 @app.cell
 def _(abx_spectrum, dot_hospital_level, pl):
-    # Calculate antibiotic-level DOT per 1000 Patient-Days
-    print("Calculating antibiotic-level DOT per 1000 Patient-Days...")
+    _total_dot_pd = dot_hospital_level['PD'].sum()
+    _total_dot_hospitalizations = len(dot_hospital_level)
+    if _total_dot_pd == 0:
+        raise ValueError("Total calendar patient-days is zero")
 
-    # Calculate total Patient-Days across all hospitalizations
-    total_pd = dot_hospital_level['PD'].sum()
-    total_hospitalizations = len(dot_hospital_level)
-
-    print(f"\nCohort totals:")
-    print(f"  Total Patient-Days: {total_pd:,}")
-    print(f"  Total Hospitalizations: {total_hospitalizations:,}")
-
-    # Get antibiotic columns (exclude patient_id, hospitalization_id, PD, and ANTIBIOTIC_FREE)
-    antibiotic_cols = [
+    _antibiotic_cols = [
         col for col in dot_hospital_level.columns
         if col not in ['patient_id', 'hospitalization_id', 'PD', 'ANTIBIOTIC_FREE']
     ]
-
-    print(f"  Antibiotics to analyze: {len(antibiotic_cols)}")
-
-    # Calculate metrics for each antibiotic
     antibiotic_metrics = []
-
-    for abx_col in antibiotic_cols:
-        # Sum DOT across all hospitalizations
-        total_dot = dot_hospital_level[abx_col].sum()
-
-        # Calculate DOT per 1000 PD
-        dot_per_1000_pd = (total_dot / total_pd) * 1000
-
-        # Count hospitalizations with this antibiotic (DOT > 0)
+    for abx_col in _antibiotic_cols:
+        _abx_total_dot = dot_hospital_level[abx_col].sum()
         hospitalizations_with_abx = (dot_hospital_level[abx_col] > 0).sum()
-
-        # Calculate percentage of hospitalizations
-        percent_hospitalizations = (hospitalizations_with_abx / total_hospitalizations) * 100
-
         antibiotic_metrics.append({
             'antibiotic': abx_col,
-            'total_dot': total_dot,
-            'total_pd': total_pd,
-            'dot_per_1000_pd': dot_per_1000_pd,
+            'total_dot': _abx_total_dot,
+            'total_pd': _total_dot_pd,
+            'dot_per_1000_pd': (_abx_total_dot / _total_dot_pd) * 1000,
             'n_any_antibiotic_during_hospitalization': hospitalizations_with_abx,
-            'pct_any_antibiotic_during_hospitalization': percent_hospitalizations
+            'pct_any_antibiotic_during_hospitalization': (
+                hospitalizations_with_abx / _total_dot_hospitalizations * 100
+            ),
         })
 
-    # Create DataFrame
     dot_antibiotic_level = pl.DataFrame(antibiotic_metrics)
-
-    # Merge with spectrum scores from abx_spectrum
     abx_spectrum_pl = pl.DataFrame(abx_spectrum).select([
         pl.col('med_category').alias('antibiotic'),
-        'spectrum_score'
+        'spectrum_score',
     ])
-
     dot_antibiotic_level = (
         dot_antibiotic_level
         .join(abx_spectrum_pl, on='antibiotic', how='left')
         .sort('dot_per_1000_pd', descending=True)
     )
-
-    print(f"\nAntibiotic-level metrics calculated")
-    print(f"  Total antibiotics: {len(dot_antibiotic_level)}")
-    print(f"\n=== Top 10 Antibiotics by DOT per 1000 PD ===")
+    print("=== Top 10 Antibiotics by Actual DOT per 1,000 Calendar PD ===")
     print(dot_antibiotic_level.head(10).to_pandas().to_string(index=False))
     return (dot_antibiotic_level,)
 
 
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(
-        r"""
-    ## Calculate Overall DOT per 1000 Patient-Days (Cohort-Level + Location Type Sub-Analysis)
-
-    ### Overview
-    This section calculates **overall antibiotic consumption** across the ENTIRE cohort, combining all antibiotics into a single aggregate metric. Additionally, we perform a **sub-analysis by ICU location type** to compare antibiotic usage across different ICU types.
-
-    ### Formula (Step 4 from README)
-    ```
-    Overall DOT per 1000 PD = (Total DOT across all antibiotics / Total PD) × 1000
-    ```
-
-    Where:
-    - **Total DOT across all antibiotics**: Sum of DOT values for ALL antibiotics for ALL hospitalizations (NOT per individual antibiotic)
-    - **Total PD**: Sum of all Patient-Days across all hospitalizations
-
-    ### Difference from Step 2
-    - **Step 2 (Antibiotic-Level)**: DOT per 1000 PD calculated SEPARATELY for each individual antibiotic
-    - **Step 4 (Cohort-Level)**: DOT per 1000 PD calculated for ALL antibiotics COMBINED into one aggregate metric
-
-    ### Sub-Analysis: Location Type Stratification
-    We stratify the cohort-level analysis by **ICU location type** (e.g., general ICU, cardiac ICU, surgical ICU, etc.) to evaluate:
-    - Differences in antibiotic consumption patterns across ICU types
-    - Whether certain ICU types have higher overall antibiotic burden
-    - Comparative antibiotic stewardship across different critical care settings
-
-    ### Example
-    **Cohort-Level (Overall):**
-    - Total DOT (all antibiotics, all hospitalizations) = 50,000 days
-    - Total PD = 100,000 patient-days
-    - Overall DOT per 1000 PD = (50,000 / 100,000) × 1000 = 500
-
-    **Location-Type-Level (Cardiac ICU):**
-    - Total DOT (all antibiotics, cardiac ICU only) = 8,000 days
-    - Total PD (cardiac ICU only) = 12,000 patient-days
-    - DOT per 1000 PD = (8,000 / 12,000) × 1000 = 667
-
-    This means: For every 1000 patient-days, there are 500 days of antibiotic therapy overall, but 667 in the cardiac ICU specifically.
-    """
-    )
-    return
-
-
 @app.cell
 def _(dot_hospital_level, pl):
-    # Calculate cohort-level overall DOT metrics
-    print("Calculating overall DOT per 1000 Patient-Days...")
-
-    # Get antibiotic columns (exclude patient_id, hospitalization_id, PD, ANTIBIOTIC_FREE)
-    antibiotic_cols_for_total = [
+    _antibiotic_cols = [
         col for col in dot_hospital_level.columns
         if col not in ['patient_id', 'hospitalization_id', 'PD', 'ANTIBIOTIC_FREE']
     ]
-
-    print(f"  Antibiotics for total DOT calculation: {len(antibiotic_cols_for_total)}")
-
-    # Calculate total DOT per hospitalization (sum across all antibiotics)
-    print("\nCalculating total DOT per hospitalization...")
-    dot_with_total = dot_hospital_level.with_columns(
-        pl.sum_horizontal(antibiotic_cols_for_total).alias('total_dot')
-    )
-
-    # === COHORT-LEVEL OVERALL METRICS ===
-    print("\n=== Cohort-Level Overall Metrics ===")
-
-    total_dot_cohort = dot_with_total['total_dot'].sum()
-    total_pd_cohort = dot_with_total['PD'].sum()
-    overall_dot_per_1000_pd_cohort = round((total_dot_cohort / total_pd_cohort) * 1000, 3)
-
-    print(f"Total DOT (all antibiotics, all hospitalizations): {total_dot_cohort:,}")
-    print(f"Total PD (all hospitalizations): {total_pd_cohort:,}")
-    print(f"Overall DOT per 1000 PD: {overall_dot_per_1000_pd_cohort:.3f}")
-
-    # Create cohort-level DataFrame
+    _cohort_total_dot = sum(dot_hospital_level[col].sum() for col in _antibiotic_cols)
+    _total_cohort_pd = dot_hospital_level['PD'].sum()
+    _overall_dot = (_cohort_total_dot / _total_cohort_pd) * 1000
     dot_cohort_level = pl.DataFrame({
         'metric': ['Total DOT', 'Total PD', 'Overall DOT per 1000 PD'],
-        'value': [float(total_dot_cohort), float(total_pd_cohort), overall_dot_per_1000_pd_cohort]
+        'value': [float(_cohort_total_dot), float(_total_cohort_pd), float(_overall_dot)],
     })
-
-    print(f"\nCohort-level metrics calculated")
+    print(f"Total actual DOT: {_cohort_total_dot:,}")
+    print(f"Total calendar PD: {_total_cohort_pd:,}")
+    print(f"Overall DOT per 1,000 calendar PD: {_overall_dot:.3f}")
     return (dot_cohort_level,)
 
 
@@ -901,46 +533,11 @@ def _(dot_hospital_level, pl):
 def _(mo):
     mo.md(
         r"""
-    ## Calculate Daily Antibiotic Spectrum Coverage (ASC) per Window
+    ## Daily DASC by Hospital Calendar Day
 
-    ### Overview (Step 5 from README)
-    This section calculates the **Antibiotic Spectrum Coverage (ASC)** for each 24-hour window (ICU day) since admission. ASC quantifies the breadth of antibiotic coverage by summing the spectrum scores of all antibiotics used on a given day.
-
-    ### Key Concept: Windows = ICU Days
-    - **Window 0** = ICU Day 0 (first 24 hours)
-    - **Window 1** = ICU Day 1 (second 24 hours)
-    - ...
-    - **Window 10** = ICU Day 10
-
-    We analyze the first 11 windows (Days 0-10) to capture early ICU antibiotic patterns.
-
-    ### Formula
-    ```
-    Daily ASC = Σ (spectrum_score for each antibiotic used in window)
-    ```
-
-    ### Example
-    **Window 0 (ICU Day 0):**
-    - Vancomycin (spectrum score = 3.5)
-    - Piperacillin-Tazobactam (spectrum score = 4.2)
-    - Daily ASC = 3.5 + 4.2 = 7.7
-
-    **Window 1 (ICU Day 1):**
-    - Vancomycin only (spectrum score = 3.5)
-    - Daily ASC = 3.5
-
-    **Window 2 (ICU Day 2):**
-    - No antibiotics
-    - Daily ASC = 0
-
-    ### Purpose
-    - Track antibiotic spectrum intensity over the first 10 ICU days
-    - Identify escalation or de-escalation patterns
-    - Enable cross-site comparison of antibiotic stewardship practices
-
-    ### Output Files (for sharing across sites)
-    - **Patient-level**: Daily ASC for each hospitalization for each window (0-10)
-    - **Summary**: Mean and SD of daily ASC per window (for multi-site comparison)
+    `hospital_day` starts at 1 on the admission calendar date. Daily DASC is the
+    sum of ASC scores for the effective regimen after carry-forward/suppression;
+    `raw_dasc` is the corresponding actual-administration-only score.
     """
     )
     return
@@ -948,13 +545,10 @@ def _(mo):
 
 @app.cell
 def _(daily_asc_patient_level, pl):
-    # Calculate summary statistics per window (for sharing across sites)
-    # Filter to windows 0-10 for summary/plotting
-    print("Calculating summary statistics per window (Days 0-10 for plotting)...")
     daily_asc_summary = (
         daily_asc_patient_level
-        .filter(pl.col('window_num') <= 10)  # Only windows 0-10 for summary
-        .group_by('window_num')
+        .filter(pl.col('hospital_day') <= 10)
+        .group_by('hospital_day')
         .agg([
             pl.col('daily_asc').mean().alias('mean_asc'),
             pl.col('daily_asc').std().alias('sd_asc'),
@@ -963,153 +557,240 @@ def _(daily_asc_patient_level, pl):
             pl.col('daily_asc').quantile(0.75).alias('q75_asc'),
             pl.col('daily_asc').min().alias('min_asc'),
             pl.col('daily_asc').max().alias('max_asc'),
-            pl.col('hospitalization_id').count().alias('n_hospitalizations')
+            pl.col('raw_dasc').mean().alias('mean_raw_dasc'),
+            pl.col('hospitalization_id').count().alias('n_hospitalizations'),
         ])
+        .with_columns(
+            (pl.col('sd_asc') / pl.col('n_hospitalizations').sqrt()).alias('se_asc')
+        )
         .with_columns([
-            (pl.col('sd_asc') / pl.col('n_hospitalizations').sqrt()).alias('se_asc'),
-            (pl.col('mean_asc') - 1.96 * (pl.col('sd_asc') / pl.col('n_hospitalizations').sqrt())).alias('lower_ci_asc'),
-            (pl.col('mean_asc') + 1.96 * (pl.col('sd_asc') / pl.col('n_hospitalizations').sqrt())).alias('upper_ci_asc')
+            (pl.col('mean_asc') - 1.96 * pl.col('se_asc')).alias('lower_ci_asc'),
+            (pl.col('mean_asc') + 1.96 * pl.col('se_asc')).alias('upper_ci_asc'),
         ])
-        .sort('window_num')
+        .sort('hospital_day')
     )
-
-    print(f"\n=== Daily ASC Summary (ICU Days 0-10) ===")
+    print("=== Effective DASC by Hospital Day (Days 1-10) ===")
     print(daily_asc_summary.to_pandas().to_string(index=False))
-
-    print(f"\nDaily ASC summary calculated")
     return (daily_asc_summary,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
-    ## Calculate DASC per 1000 Patient-Days
-
-    ### Overview (Step 6 from README)
-    This section calculates **Days of Antibiotic Spectrum Coverage (DASC)**, which is the cumulative spectrum coverage across a patient's entire ICU stay.
-
-    ### Formula
-    ```
-    DASC = Σ (daily_asc across all ICU days)
-    DASC per 1000 PD = (DASC / PD) × 1000
-    ```
-
-    Where:
-    - **DASC**: Sum of daily ASC values across ALL windows during ICU stay
-    - **PD**: Total Patient-Days (number of 24-hour windows)
-    - **DASC per 1000 PD**: Standardized metric for comparing spectrum intensity
-
-    ### Example
-    **Hospitalization with 5 ICU days:**
-    - Window 0: Daily ASC = 7.5
-    - Window 1: Daily ASC = 7.5
-    - Window 2: Daily ASC = 3.5
-    - Window 3: Daily ASC = 3.5
-    - Window 4: Daily ASC = 0
-
-    **DASC** = 7.5 + 7.5 + 3.5 + 3.5 + 0 = 22.0
-
-    **PD** = 5 windows = 5 patient-days
-
-    **DASC per 1000 PD** = (22.0 / 5) × 1000 = 4,400
-
-    ### Purpose
-    - Quantifies cumulative antibiotic spectrum burden per patient
-    - Enables comparison across hospitalizations with different lengths of stay
-    - Identifies high vs. low spectrum antibiotic utilization patterns
-
-    ### Outputs
-    - **Overall**: DASC per 1000 PD for entire cohort (all years combined)
-    - **By Year**: DASC per 1000 PD stratified by year (2018-2024)
-    """
-    )
+    mo.md(r"""## Spectrum During the First ICU Stay (ICU Days 1-14)""")
     return
 
 
 @app.cell
-def _(
-    cohort_with_comorbidity,
-    daily_asc_patient_level,
-    dot_hospital_level,
-    pl,
-):
-    # Calculate DASC per 1000 Patient-Days
-    print("Calculating DASC per 1000 Patient-Days...")
+def _(Path, dasc_daily_regimens, site_name):
+    import json as _json
+    import matplotlib.pyplot as _plt
+    import numpy as _np
+    from dasc_pipeline import (
+        build_first_icu_stay_days as _build_first_icu_stay_days,
+        get_location_columns as _get_location_columns,
+    )
 
-    # Sum daily ASC across ALL windows per hospitalization to get DASC
-    print("\nCalculating total DASC per hospitalization...")
+    # This subset is derived from full-encounter regimen processing, independent
+    # of the interactive all-location filter used by the main analysis.
+    first_icu_stay_daily = _build_first_icu_stay_days(
+        dasc_daily_regimens, max_icu_days=14
+    )
+    if first_icu_stay_daily.empty:
+        raise ValueError("No contiguous first-ICU-stay days were available to export")
+
+    _icu_summary = (
+        first_icu_stay_daily.groupby("icu_day", as_index=False)
+        .agg(
+            mean_asc=("daily_asc", "mean"),
+            sd_asc=("daily_asc", "std"),
+            median_asc=("daily_asc", "median"),
+            q25_asc=("daily_asc", lambda values: values.quantile(0.25)),
+            q75_asc=("daily_asc", lambda values: values.quantile(0.75)),
+            min_asc=("daily_asc", "min"),
+            max_asc=("daily_asc", "max"),
+            mean_raw_dasc=("raw_dasc", "mean"),
+            n_hospitalizations=("hospitalization_id", "nunique"),
+        )
+        .sort_values("icu_day")
+        .reset_index(drop=True)
+    )
+    _icu_summary["se_asc"] = _icu_summary["sd_asc"] / _np.sqrt(
+        _icu_summary["n_hospitalizations"]
+    )
+    _icu_summary["lower_ci_asc"] = (
+        _icu_summary["mean_asc"] - 1.96 * _icu_summary["se_asc"]
+    )
+    _icu_summary["upper_ci_asc"] = (
+        _icu_summary["mean_asc"] + 1.96 * _icu_summary["se_asc"]
+    )
+    if "site" in _icu_summary.columns:
+        _icu_summary["site"] = site_name
+        _icu_summary = _icu_summary[
+            ["site"] + [column for column in _icu_summary.columns if column != "site"]
+        ]
+    else:
+        _icu_summary.insert(0, "site", site_name)
+    first_icu_stay_spectrum_summary = _icu_summary
+
+    _icu_results_dir = Path("RESULTS_UPLOAD_ME") / "first_icu_stay_days_1_14"
+    _icu_phi_dir = Path("PHI_DATA") / "first_icu_stay_days_1_14"
+    _icu_results_dir.mkdir(parents=True, exist_ok=True)
+    _icu_phi_dir.mkdir(parents=True, exist_ok=True)
+
+    _first_icu_stay_daily_export = first_icu_stay_daily.copy()
+    if "site" in _first_icu_stay_daily_export.columns:
+        _first_icu_stay_daily_export["site"] = site_name
+    else:
+        _first_icu_stay_daily_export.insert(0, "site", site_name)
+    _first_icu_stay_daily_export.to_parquet(
+        _icu_phi_dir / "daily_asc_patient_level.parquet", index=False
+    )
+    first_icu_stay_spectrum_summary.to_csv(
+        _icu_results_dir / "daily_asc_summary.csv", index=False
+    )
+
+    _icu_filter_metadata = {
+        "site": site_name,
+        "selection": (
+            "Strict first ICU stay; ICU day 1 is the first ICU start calendar date. "
+            "Keep consecutive calendar dates only while 'icu' appears in any "
+            "ordered ADT location position; same-day additional locations are "
+            "allowed. Stop at the first date without ICU, first-ICU end date, "
+            "discharge, or ICU day 14. Later ICU readmissions do not restart."
+        ),
+        "max_icu_day": 14,
+        "n_selected_patient_days": int(len(first_icu_stay_daily)),
+        "n_selected_encounters": int(
+            first_icu_stay_daily["hospitalization_id"].nunique()
+        ),
+        "icu_day_counts": {
+            str(int(day)): int(count)
+            for day, count in first_icu_stay_daily.groupby("icu_day")[
+                "hospitalization_id"
+            ].nunique().items()
+        },
+        "ordered_location_columns": _get_location_columns(first_icu_stay_daily),
+    }
+    with open(_icu_results_dir / "analysis_filter.json", "w") as _icu_filter_file:
+        _json.dump(_icu_filter_metadata, _icu_filter_file, indent=2)
+
+    _icu_fig, _icu_ax = _plt.subplots(figsize=(10, 6))
+    _icu_days = _icu_summary["icu_day"].to_numpy()
+    _icu_means = _icu_summary["mean_asc"].to_numpy()
+    _icu_ci_lower = _icu_summary["lower_ci_asc"].to_numpy()
+    _icu_ci_upper = _icu_summary["upper_ci_asc"].to_numpy()
+    _icu_ax.plot(
+        _icu_days,
+        _icu_means,
+        marker="o",
+        color="#06A77D",
+        linewidth=2.5,
+        label="Mean DASC",
+    )
+    _icu_ax.fill_between(
+        _icu_days,
+        _icu_ci_lower,
+        _icu_ci_upper,
+        color="#06A77D",
+        alpha=0.25,
+        label="95% CI",
+    )
+    _icu_ax.set_xlabel("Consecutive First ICU-Stay Day", fontsize=12, fontweight="bold")
+    _icu_ax.set_ylabel("Mean Daily DASC", fontsize=12, fontweight="bold")
+    _icu_ax.set_title(
+        "Antibiotic Spectrum During the First ICU Stay\n(ICU Days 1-14)",
+        fontsize=14,
+        fontweight="bold",
+        pad=20,
+    )
+    _icu_ax.set_xticks(range(1, 15))
+    _icu_ax.set_xlim(0.5, 14.5)
+    _icu_ax.grid(True, alpha=0.3, linestyle="--", linewidth=0.5)
+    _icu_ax.legend(loc="best")
+    _icu_ax.text(
+        0.02,
+        0.98,
+        f"{len(first_icu_stay_daily):,} ICU patient-days; "
+        f"{first_icu_stay_daily['hospitalization_id'].nunique():,} encounters",
+        transform=_icu_ax.transAxes,
+        va="top",
+        bbox={"boxstyle": "round", "facecolor": "wheat", "alpha": 0.5},
+    )
+    _icu_fig.tight_layout()
+    _icu_fig.savefig(
+        _icu_results_dir / "asc_by_window_plot.png",
+        dpi=300,
+        bbox_inches="tight",
+    )
+    _plt.close(_icu_fig)
+
+    print(
+        f"First-ICU-stay spectrum subset: "
+        f"{len(first_icu_stay_daily):,} patient-days in "
+        f"{first_icu_stay_daily['hospitalization_id'].nunique():,} encounters"
+    )
+    print(f"Saved summary and plot under {_icu_results_dir}")
+    print(f"Saved patient-level audit data under {_icu_phi_dir}")
+    return first_icu_stay_daily, first_icu_stay_spectrum_summary
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""## Cumulative DASC per 1,000 Calendar Patient-Days""")
+    return
+
+
+@app.cell
+def _(analysis_cohort, daily_asc_patient_level, dot_hospital_level, pl):
     dasc_per_hosp = (
         daily_asc_patient_level
         .group_by('hospitalization_id')
         .agg(pl.col('daily_asc').sum().alias('DASC'))
     )
-
-    print(f"DASC calculated for {len(dasc_per_hosp):,} hospitalizations")
-
-    # Join with PD from dot_hospital_level
-    dasc_with_pd = (
-        dasc_per_hosp
-        .join(
-            dot_hospital_level.select(['hospitalization_id', 'PD']),
-            on='hospitalization_id',
-            how='left'
-        )
-        .with_columns(
-            ((pl.col('DASC') / pl.col('PD')) * 1000).alias('dasc_per_1000_pd')
-        )
+    dasc_with_pd = dasc_per_hosp.join(
+        dot_hospital_level.select(['hospitalization_id', 'PD']),
+        on='hospitalization_id',
+        how='left',
+        validate='1:1',
+    ).with_columns(
+        ((pl.col('DASC') / pl.col('PD')) * 1000).alias('dasc_per_1000_pd')
     )
 
-    # === OVERALL DASC METRICS (all years combined) ===
-    print("\n=== Overall DASC Metrics (All Years) ===")
-
-    total_dasc_overall = dasc_with_pd['DASC'].sum()
-    total_pd_overall = dasc_with_pd['PD'].sum()
-    dasc_per_1000_pd_overall = (total_dasc_overall / total_pd_overall) * 1000
-
-    print(f"Total DASC (all hospitalizations): {total_dasc_overall:,.2f}")
-    print(f"Total PD (all hospitalizations): {total_pd_overall:,}")
-    print(f"DASC per 1000 PD: {dasc_per_1000_pd_overall:.2f}")
-
-    # Create overall metrics DataFrame
+    total_dasc = dasc_with_pd['DASC'].sum()
+    _total_dasc_pd = dasc_with_pd['PD'].sum()
     dasc_overall = pl.DataFrame({
         'metric': ['Total DASC', 'Total PD', 'DASC per 1000 PD'],
-        'value': [float(total_dasc_overall), float(total_pd_overall), float(dasc_per_1000_pd_overall)]
+        'value': [
+            float(total_dasc),
+            float(_total_dasc_pd),
+            float((total_dasc / _total_dasc_pd) * 1000),
+        ],
     })
 
-    # === DASC METRICS BY YEAR ===
-    print("\n=== DASC Metrics by Year ===")
-
-    # Extract year from cohort start_dttm
-    cohort_with_year = pl.DataFrame(cohort_with_comorbidity).select([
-        'hospitalization_id',
-        pl.col('start_dttm').dt.year().alias('year')
-    ])
-
-    # Join year with DASC data
-    dasc_with_year = (
+    cohort_with_year = pl.DataFrame(
+        analysis_cohort[['hospitalization_id', 'admission_dttm']]
+    ).with_columns(
+        pl.col('admission_dttm').dt.year().alias('year')
+    ).select(['hospitalization_id', 'year'])
+    dasc_by_year = (
         dasc_with_pd
         .join(cohort_with_year, on='hospitalization_id', how='left')
-    )
-
-    # Calculate DASC per 1000 PD by year
-    dasc_by_year = (
-        dasc_with_year
         .group_by('year')
         .agg([
             pl.col('DASC').sum().alias('total_dasc'),
             pl.col('PD').sum().alias('total_pd'),
-            pl.col('hospitalization_id').count().alias('hospitalizations')
+            pl.col('hospitalization_id').count().alias('hospitalizations'),
         ])
         .with_columns(
-            ((pl.col('total_dasc') / pl.col('total_pd')) * 1000).round(3).alias('dasc_per_1000_pd')
+            ((pl.col('total_dasc') / pl.col('total_pd')) * 1000)
+            .round(3)
+            .alias('dasc_per_1000_pd')
         )
         .sort('year')
     )
-
+    print(f"Total effective DASC: {total_dasc:,.2f}")
+    print(f"DASC per 1,000 calendar PD: {(total_dasc / _total_dasc_pd) * 1000:.2f}")
     print(dasc_by_year.to_pandas().to_string(index=False))
-
-    print(f"\nDASC per 1000 PD calculated")
     return dasc_by_year, dasc_overall
 
 
@@ -1117,47 +798,11 @@ def _(
 def _(mo):
     mo.md(
         r"""
-    ## Calculate Antibiotic-Free Days (AFD)
+    ## Antibiotic-Free Days (Effective Regimen)
 
-    ### Overview (Step 7 from README)
-    This section calculates **Antibiotic-Free Days (AFD)**, which is the ratio of days without any antibiotic administration to total ICU days for each hospitalization.
-
-    ### Key Concept
-    **Antibiotic-Free Days** were already counted during the DOT calculation and stored in the `ANTIBIOTIC_FREE` column.
-
-    ### Formula
-    ```
-    AFD Rate = (Days without antibiotics / Days in ICU) per hospitalization
-    ```
-
-    Where:
-    - **Days without antibiotics**: Number of 24-hour windows with zero antibiotic administrations (ANTIBIOTIC_FREE column)
-    - **Days in ICU**: Total Patient-Days (PD column = number of 24-hour windows)
-    - **AFD Rate**: Proportion of ICU stay without antibiotics (0.0 to 1.0)
-
-    ### Example
-    **Hospitalization with 5 ICU days:**
-    - Day 0: Vancomycin + Piperacillin-Tazobactam (antibiotics given)
-    - Day 1: Vancomycin (antibiotics given)
-    - Day 2: No antibiotics (antibiotic-free)
-    - Day 3: No antibiotics (antibiotic-free)
-    - Day 4: Vancomycin (antibiotics given)
-
-    **Antibiotic-Free Days** = 2 (Days 2, 3)
-
-    **Days in ICU** = 5
-
-    **AFD Rate** = 2 / 5 = 0.40 (40%)
-
-    ### Purpose
-    - Quantifies antibiotic stewardship effectiveness
-    - Identifies opportunities for antibiotic de-escalation
-    - Enables benchmarking across sites
-    - Higher AFD rate may indicate better antibiotic stewardship
-
-    ### Outputs
-    - **Patient-level**: AFD rate for each hospitalization
-    - **Summary**: Mean, SD, median, min, max of AFD rates (for sharing)
+    An antibiotic-free calendar day has an empty effective regimen and daily
+    DASC = 0. A raw no-administration day can still be non-free when a valid
+    carry-forward window keeps an antibiotic active.
     """
     )
     return
@@ -1165,153 +810,51 @@ def _(mo):
 
 @app.cell
 def _(dot_hospital_level, pl):
-    # Calculate Antibiotic-Free Days (AFD) Rate
-    print("Calculating Antibiotic-Free Days (AFD) Rate...")
-
-    # Extract relevant columns from dot_hospital_level
     afd_patient_level = (
         dot_hospital_level
         .select([
             'hospitalization_id',
             pl.col('ANTIBIOTIC_FREE').alias('antibiotic_free_days'),
-            pl.col('PD').alias('days_in_icu')
+            pl.col('PD').alias('patient_calendar_days'),
         ])
         .with_columns(
-            (pl.col('antibiotic_free_days') / pl.col('days_in_icu')).alias('afd_rate')
+            (pl.col('antibiotic_free_days') / pl.col('patient_calendar_days'))
+            .alias('afd_rate')
         )
     )
-
-    print(f"AFD calculated for {len(afd_patient_level):,} hospitalizations")
-
-    # Calculate summary statistics
-    mean_afd_rate = afd_patient_level['afd_rate'].mean()
-    std_afd_rate = afd_patient_level['afd_rate'].std()
-    median_afd_rate = afd_patient_level['afd_rate'].median()
-    min_afd_rate = afd_patient_level['afd_rate'].min()
-    max_afd_rate = afd_patient_level['afd_rate'].max()
-    q25_afd_rate = afd_patient_level['afd_rate'].quantile(0.25)
-    q75_afd_rate = afd_patient_level['afd_rate'].quantile(0.75)
-    total_hospitalizations_afd = len(afd_patient_level)
-
-    # Calculate standard error
-    import math
-    se_afd_rate = std_afd_rate / math.sqrt(total_hospitalizations_afd)
-
-    print(f"\n=== Antibiotic-Free Days (AFD) Summary ===")
-    print(f"  Mean AFD Rate: {mean_afd_rate:.4f} ({mean_afd_rate*100:.2f}%)")
-    print(f"  SD AFD Rate: {std_afd_rate:.4f}")
-    print(f"  SE AFD Rate: {se_afd_rate:.4f}")
-    print(f"  Median AFD Rate: {median_afd_rate:.4f} ({median_afd_rate*100:.2f}%)")
-    print(f"  25th Percentile: {q25_afd_rate:.4f} ({q25_afd_rate*100:.2f}%)")
-    print(f"  75th Percentile: {q75_afd_rate:.4f} ({q75_afd_rate*100:.2f}%)")
-    print(f"  Min AFD Rate: {min_afd_rate:.4f} ({min_afd_rate*100:.2f}%)")
-    print(f"  Max AFD Rate: {max_afd_rate:.4f} ({max_afd_rate*100:.2f}%)")
-    print(f"  Total Hospitalizations: {total_hospitalizations_afd:,}")
-
-    # Create summary DataFrame
+    values = afd_patient_level['afd_rate']
+    mean_rate = values.mean()
+    std_rate = values.std()
+    _total_afd_hospitalizations = len(afd_patient_level)
+    se_rate = std_rate / (_total_afd_hospitalizations ** 0.5)
     afd_summary = pl.DataFrame({
         'metric': [
-            'mean_afd_rate',
-            'std_afd_rate',
-            'se_afd_rate',
-            'median_afd_rate',
-            'q25_afd_rate',
-            'q75_afd_rate',
-            'min_afd_rate',
-            'max_afd_rate',
-            'total_hospitalizations'
+            'mean_afd_rate', 'std_afd_rate', 'se_afd_rate', 'median_afd_rate',
+            'q25_afd_rate', 'q75_afd_rate', 'min_afd_rate', 'max_afd_rate',
+            'total_hospitalizations',
         ],
         'value': [
-            float(mean_afd_rate),
-            float(std_afd_rate),
-            float(se_afd_rate),
-            float(median_afd_rate),
-            float(q25_afd_rate),
-            float(q75_afd_rate),
-            float(min_afd_rate),
-            float(max_afd_rate),
-            float(total_hospitalizations_afd)
-        ]
+            float(mean_rate), float(std_rate), float(se_rate),
+            float(values.median()), float(values.quantile(0.25)),
+            float(values.quantile(0.75)), float(values.min()), float(values.max()),
+            float(_total_afd_hospitalizations),
+        ],
     })
-
-    print(f"\nAFD summary calculated")
+    print(f"Mean effective-regimen AFD rate: {mean_rate:.4f}")
     return afd_patient_level, afd_summary
 
 
 @app.cell(hide_code=True)
 def _(mo):
-    mo.md(
-        r"""
-    ## Calculate Year-Based ASC Time Series Summary
-
-    ### Overview
-    This section calculates **year-based summary statistics for Antibiotic Spectrum Coverage (ASC)** to enable time series plotting and trend analysis across years 2018-2024.
-
-    ### Purpose
-    - Track ASC trends over time to identify changes in antibiotic prescribing patterns
-    - Enable cross-site comparison of ASC evolution across healthcare centers
-    - Support generation of time series plots showing ASC trajectories by year
-
-    ### Method
-    1. Join `daily_asc_patient_level` (window-level ASC data) with `windows_pl` (window timestamps)
-    2. Extract year from `window_start` datetime
-    3. Group by year and calculate summary statistics:
-       - Mean ASC per year (average across all windows in that year)
-       - Standard deviation of ASC
-       - Median, min, max ASC
-       - Number of window observations
-       - Number of unique hospitalizations
-
-    ### Formula
-    ```
-    For each year (2018-2024):
-        Year-based Mean ASC = Mean(daily_asc) across all windows in that year
-    ```
-
-    ### Example Output
-    ```
-    year | mean_asc | sd_asc | n_windows | n_hospitalizations
-    -----|----------|--------|-----------|-------------------
-    2018 |   4.52   |  3.21  |   15,234  |       1,245
-    2019 |   4.68   |  3.34  |   18,567  |       1,512
-    2020 |   5.12   |  3.58  |   20,123  |       1,678
-    ```
-    """
-    )
+    mo.md(r"""## Year-Based Daily DASC Summary""")
     return
 
 
 @app.cell
-def _(daily_asc_patient_level, pl, windows_pl):
-    # Calculate year-based ASC summary for time series plotting
-    print("Calculating year-based ASC summary for time series analysis...")
-
-    # Join daily_asc_patient_level with windows_pl to get window timestamps
-    print("\nJoining daily ASC data with window timestamps...")
-    asc_with_timestamps = (
-        daily_asc_patient_level
-        .join(
-            windows_pl.select(['hospitalization_id', 'window_num', 'window_start']),
-            on=['hospitalization_id', 'window_num'],
-            how='left'
-        )
-    )
-
-    print(f"Joined {len(asc_with_timestamps):,} records")
-
-    # Extract year from window_start
-    print("\nExtracting year from window_start timestamps...")
-    asc_with_year = asc_with_timestamps.with_columns(
-        pl.col('window_start').dt.year().alias('year')
-    )
-
-    print(f"Year extracted")
-    print(f"  Year range: {asc_with_year['year'].min()} - {asc_with_year['year'].max()}")
-
-    # Group by year and calculate summary statistics
-    print("\nCalculating summary statistics by year...")
+def _(daily_asc_patient_level, pl):
     asc_by_year_summary = (
-        asc_with_year
+        daily_asc_patient_level
+        .with_columns(pl.col('calendar_date').dt.year().alias('year'))
         .group_by('year')
         .agg([
             pl.col('daily_asc').mean().alias('mean_asc'),
@@ -1321,24 +864,19 @@ def _(daily_asc_patient_level, pl, windows_pl):
             pl.col('daily_asc').quantile(0.75).alias('q75_asc'),
             pl.col('daily_asc').min().alias('min_asc'),
             pl.col('daily_asc').max().alias('max_asc'),
-            pl.col('window_num').count().alias('n_windows'),
-            pl.col('hospitalization_id').n_unique().alias('n_hospitalizations')
+            pl.col('daily_asc').count().alias('n_patient_days'),
+            pl.col('hospitalization_id').n_unique().alias('n_hospitalizations'),
         ])
+        .with_columns(
+            (pl.col('sd_asc') / pl.col('n_patient_days').sqrt()).alias('se_asc')
+        )
         .with_columns([
-            (pl.col('sd_asc') / pl.col('n_windows').sqrt()).alias('se_asc'),
-            (pl.col('mean_asc') - 1.96 * (pl.col('sd_asc') / pl.col('n_windows').sqrt())).alias('lower_ci_asc'),
-            (pl.col('mean_asc') + 1.96 * (pl.col('sd_asc') / pl.col('n_windows').sqrt())).alias('upper_ci_asc')
+            (pl.col('mean_asc') - 1.96 * pl.col('se_asc')).alias('lower_ci_asc'),
+            (pl.col('mean_asc') + 1.96 * pl.col('se_asc')).alias('upper_ci_asc'),
         ])
         .sort('year')
     )
-
-    print(f"\n=== Year-Based ASC Summary ===")
     print(asc_by_year_summary.to_pandas().to_string(index=False))
-
-    print(f"\nYear-based ASC summary calculated")
-    print(f"  Years analyzed: {len(asc_by_year_summary)}")
-    print(f"  Total windows: {asc_by_year_summary['n_windows'].sum():,}")
-    print(f"\n📊 This data enables time series plotting of ASC trends over years 2018-2024")
     return (asc_by_year_summary,)
 
 
@@ -1363,11 +901,17 @@ def _(mo):
 
 
 @app.cell
-def _(MedicationAdminIntermittent, cohort_with_comorbidity):
+def _(
+    MedicationAdminIntermittent,
+    analysis_cohort,
+    encounter_mapping,
+    source_ids_for_encounters,
+    remap_to_encounters,
+):
     # Load oral vancomycin/fidaxomicin for C. diff treatment
     print("\n=== Loading Oral Vancomycin/Fidaxomicin for C. diff Treatment ===")
 
-    cohort_ids_cdiff = cohort_with_comorbidity['hospitalization_id'].astype(str).unique().tolist()
+    cohort_ids_cdiff = source_ids_for_encounters(analysis_cohort, encounter_mapping)
 
     cdiff_meds_table = MedicationAdminIntermittent.from_file(
         config_path='clif_config.json',
@@ -1385,7 +929,7 @@ def _(MedicationAdminIntermittent, cohort_with_comorbidity):
         ]
     )
 
-    cdiff_meds_df = cdiff_meds_table.df.copy()
+    cdiff_meds_df = remap_to_encounters(cdiff_meds_table.df, encounter_mapping)
 
     # Strip timezone info
     if len(cdiff_meds_df) > 0:
@@ -1411,7 +955,7 @@ def _(cdiff_positive_hosps):
 
 
 @app.cell
-def _(cdiff_meds_df, cohort_with_comorbidity, pd):
+def _(cdiff_meds_df, analysis_cohort, pd):
     # Calculate C. diff requiring treatment flag
     print("\n=== Calculating C. diff Requiring Treatment Flag ===")
 
@@ -1441,9 +985,9 @@ def _(cdiff_meds_df, cohort_with_comorbidity, pd):
 
     # Get cohort with C. diff positive test info
     # Handle backward compatibility: use cdiff_first_collect_dttm if available, else cdiff_first_positive_dttm
-    cdiff_time_col = 'cdiff_first_collect_dttm' if 'cdiff_first_collect_dttm' in cohort_with_comorbidity.columns else 'cdiff_first_positive_dttm'
+    cdiff_time_col = 'cdiff_first_collect_dttm' if 'cdiff_first_collect_dttm' in analysis_cohort.columns else 'cdiff_first_positive_dttm'
 
-    cohort_cdiff = cohort_with_comorbidity[
+    cohort_cdiff = analysis_cohort[
         ['hospitalization_id', 'start_dttm', 'end_dttm', 'discharge_dttm',
          'cdiff_positive', cdiff_time_col]
     ].copy()
@@ -1529,12 +1073,12 @@ def _(cdiff_meds_df, cohort_with_comorbidity, pd):
 
 
 @app.cell
-def _(cdiff_treatment_df, cohort_with_comorbidity, pd):
+def _(cdiff_treatment_df, analysis_cohort, pd):
     # Merge C. diff treatment flag with cohort
     print("\n=== Merging C. diff Treatment Flag with Cohort ===")
 
     cohort_with_cdiff_treatment = pd.merge(
-        cohort_with_comorbidity,
+        analysis_cohort,
         cdiff_treatment_df[['hospitalization_id', 'cdiff_requiring_treatment',
                            'cdiff_treatment_consecutive_days', 'cdiff_treatment_first_dose_dttm',
                            'cdiff_treatment_start_date']],
@@ -1570,6 +1114,7 @@ def _(mo):
 @app.cell
 def _(
     Path,
+    analysis_filter_qc,
     afd_patient_level,
     afd_summary,
     asc_by_year_summary,
@@ -1582,6 +1127,8 @@ def _(
     dot_antibiotic_level,
     dot_cohort_level,
     dot_hospital_level,
+    dasc_daily_regimens,
+    json,
     pl,
     site_name,
 ):
@@ -1591,6 +1138,8 @@ def _(
     # Ensure output directories exist
     Path('PHI_DATA').mkdir(exist_ok=True)
     Path('RESULTS_UPLOAD_ME').mkdir(exist_ok=True)
+    with open('RESULTS_UPLOAD_ME/analysis_filter.json', 'w') as filter_file:
+        json.dump(analysis_filter_qc, filter_file, indent=2)
 
     print("\n=== PHI DATA (Patient-Level - Do Not Share) ===")
 
@@ -1603,14 +1152,24 @@ def _(
     print(f"   Saved: PHI_DATA/dot_hospital_level.parquet")
     print(f"   Shape: {dot_hospital_level_with_site.shape}")
 
-    # Save daily ASC patient-level data
-    print("\n2. Daily ASC patient-level (all windows):")
+    # Save daily DASC patient-level data
+    print("\n2. Daily DASC patient-level (all hospital calendar days):")
     daily_asc_patient_level_with_site = daily_asc_patient_level.with_columns(
         pl.lit(site_name).alias('site')
     ).select(['site'] + [col for col in daily_asc_patient_level.columns])
     daily_asc_patient_level_with_site.write_parquet(Path('PHI_DATA') / 'daily_asc_patient_level.parquet')
     print(f"   Saved: PHI_DATA/daily_asc_patient_level.parquet")
     print(f"   Shape: {daily_asc_patient_level_with_site.shape}")
+
+    print("\n2b. Full daily effective-regimen and carry-forward audit data:")
+    dasc_daily_regimens_with_site = pl.DataFrame(
+        dasc_daily_regimens
+    ).with_columns(pl.lit(site_name).alias('site'))
+    dasc_daily_regimens_with_site.write_parquet(
+        Path('PHI_DATA/dasc_daily_regimens.parquet')
+    )
+    print("   Saved: PHI_DATA/dasc_daily_regimens.parquet")
+    print(f"   Shape: {dasc_daily_regimens_with_site.shape}")
 
     # Save AFD patient-level data
     print("\n3. AFD patient-level (all hospitalizations):")
@@ -1652,7 +1211,7 @@ def _(
     # print(f"   Shape: {dot_location_type_level_with_site.shape}")
 
     # Save daily ASC summary (for sharing)
-    print("\n6. Daily ASC summary (windows 0-10, for sharing):")
+    print("\n6. Daily DASC summary (hospital days 1-10, for sharing):")
     daily_asc_summary_with_site = daily_asc_summary.with_columns(
         pl.lit(site_name).alias('site')
     ).select(['site'] + [col for col in daily_asc_summary.columns])
@@ -1718,16 +1277,15 @@ def _(
 
     # Save C. diff patient-level data (PHI)
     print("\n12. C. diff treatment patient-level (PHI):")
-    if len(cdiff_treatment_df) > 0:
-        cdiff_treatment_with_site = cdiff_treatment_df.copy()
-        cdiff_treatment_with_site['site'] = site_name
-        cdiff_treatment_pl = pl.DataFrame(cdiff_treatment_with_site)
-        cdiff_treatment_pl = cdiff_treatment_pl.select(['site'] + [col for col in cdiff_treatment_pl.columns if col != 'site'])
-        cdiff_treatment_pl.write_parquet(Path('PHI_DATA') / 'cdiff_treatment_patient_level.parquet')
-        print(f"   Saved: PHI_DATA/cdiff_treatment_patient_level.parquet")
-        print(f"   Shape: {cdiff_treatment_pl.shape}")
-    else:
-        print(f"   No C. diff treatment cases to save")
+    # Write on every run, including an empty filtered result, so a previous
+    # location selection cannot leave a stale patient-level artifact behind.
+    cdiff_treatment_with_site = cdiff_treatment_df.copy()
+    cdiff_treatment_with_site['site'] = site_name
+    cdiff_treatment_pl = pl.DataFrame(cdiff_treatment_with_site)
+    cdiff_treatment_pl = cdiff_treatment_pl.select(['site'] + [col for col in cdiff_treatment_pl.columns if col != 'site'])
+    cdiff_treatment_pl.write_parquet(Path('PHI_DATA') / 'cdiff_treatment_patient_level.parquet')
+    print(f"   Saved: PHI_DATA/cdiff_treatment_patient_level.parquet")
+    print(f"   Shape: {cdiff_treatment_pl.shape}")
 
     print(f"\nAll results saved successfully!")
     print(f"\n{'='*80}")
@@ -1752,10 +1310,10 @@ def _(Path, asc_by_year_summary, np, plt, scipy):
     years = df_year['year'].values
     mean_asc_year = df_year['mean_asc'].values
     sd_asc_year = df_year['sd_asc'].values
-    n_windows_year = df_year['n_windows'].values
+    n_patient_days_year = df_year['n_patient_days'].values
 
     # Calculate 95% CI
-    se_asc_year = sd_asc_year / np.sqrt(n_windows_year)
+    se_asc_year = sd_asc_year / np.sqrt(n_patient_days_year)
     ci_lower_year = mean_asc_year - 1.96 * se_asc_year
     ci_upper_year = mean_asc_year + 1.96 * se_asc_year
 
@@ -1811,9 +1369,9 @@ def _(Path, asc_by_year_summary, np, plt, scipy):
     ax.set_xticklabels([int(y) for y in years])
 
     # Add sample size annotation
-    total_windows = df_year['n_windows'].sum()
+    total_patient_days = df_year['n_patient_days'].sum()
     total_patients = df_year['n_hospitalizations'].sum()
-    ax.text(0.02, 0.98, f'Total: {total_patients:,} hospitalizations, {total_windows:,} patient-days',
+    ax.text(0.02, 0.98, f'Total: {total_patients:,} hospitalization-year observations, {total_patient_days:,} patient-days',
             transform=ax.transAxes, fontsize=9, verticalalignment='top',
             bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
 
@@ -1829,14 +1387,14 @@ def _(Path, asc_by_year_summary, np, plt, scipy):
 
 @app.cell
 def _(Path, daily_asc_summary, np, plt, scipy):
-    # Plot 2: ASC Trend by ICU Day (Window)
-    print("Creating ASC by ICU Day plot...")
+    # Plot 2: DASC by hospital calendar day
+    print("Creating DASC by hospital day plot...")
 
     # Convert to pandas for easier plotting
-    df_window = daily_asc_summary.to_pandas().sort_values('window_num')
+    df_window = daily_asc_summary.to_pandas().sort_values('hospital_day')
 
     # Extract data
-    windows = df_window['window_num'].values
+    windows = df_window['hospital_day'].values
     mean_asc_window = df_window['mean_asc'].values
     sd_asc_window = df_window['sd_asc'].values
     n_hospitalizations_window = df_window['n_hospitalizations'].values
@@ -1883,9 +1441,9 @@ def _(Path, daily_asc_summary, np, plt, scipy):
     win_ax.scatter(windows, mean_asc_window, color='#D62828', s=80, zorder=5, label='Observed Mean')
 
     # Styling
-    win_ax.set_xlabel('ICU Day (Window Number)', fontsize=12, fontweight='bold')
-    win_ax.set_ylabel('Mean Antibiotic Spectrum Coverage (ASC)', fontsize=12, fontweight='bold')
-    win_ax.set_title('Antibiotic Spectrum Coverage by ICU Day\n(Days 0-10 Post-Admission)',
+    win_ax.set_xlabel('Hospital Calendar Day (Admission = Day 1)', fontsize=12, fontweight='bold')
+    win_ax.set_ylabel('Mean Daily DASC', fontsize=12, fontweight='bold')
+    win_ax.set_title('DASC by Hospital Calendar Day\n(Days 1-10 After Admission)',
                  fontsize=14, fontweight='bold', pad=20)
     win_ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
     win_ax.legend(loc='best', frameon=True, shadow=True, fontsize=10)
@@ -1896,7 +1454,7 @@ def _(Path, daily_asc_summary, np, plt, scipy):
 
     # Add sample size annotation
     win_total_windows = df_window['n_hospitalizations'].sum()
-    win_ax.text(0.02, 0.98, f'Sample: {win_total_windows:,} patient-window observations',
+    win_ax.text(0.02, 0.98, f'Sample: {win_total_windows:,} calendar-day observations',
             transform=win_ax.transAxes, fontsize=9, verticalalignment='top',
             bbox=dict(boxstyle='round', facecolor='wheat', alpha=0.5))
 
@@ -1919,8 +1477,9 @@ def _(mo):
 @app.cell
 def _(
     Path,
+    analysis_filter_qc,
     afd_summary,
-    cohort_with_comorbidity,
+    cohort_with_cdiff_treatment,
     daily_asc_summary,
     dasc_overall,
     dot_antibiotic_level,
@@ -1935,7 +1494,7 @@ def _(
     # DEMOGRAPHICS & BASELINE
     # ============================================================
 
-    cohort_pl_t1 = pl.DataFrame(cohort_with_comorbidity)
+    cohort_pl_t1 = pl.DataFrame(cohort_with_cdiff_treatment)
 
     t1_total_patients = len(cohort_pl_t1)
 
@@ -2020,9 +1579,6 @@ def _(
     # ============================================================
 
 
-    t1_total_pd = cohort_pl_t1.with_columns(
-        ((pl.col('end_dttm') - pl.col('start_dttm')).dt.total_seconds() / 86400).alias('icu_los_days')
-    )
 
     # Calculate demographics
     t1_mean_age = cohort_pl_t1['age_at_admission'].mean() if 'age_at_admission' in cohort_pl_t1.columns else None
@@ -2130,10 +1686,10 @@ def _(
         pl.col('metric') == 'Overall DOT per 1000 PD'
     )['value'][0]
 
-    # Daily ASC scores (Days 0-10)
+    # Daily DASC scores (hospital days 1-10)
     t1_daily_asc_dict = {}
     for t1_row in daily_asc_summary.iter_rows(named=True):
-        t1_day = int(t1_row['window_num'])
+        t1_day = int(t1_row['hospital_day'])
         t1_daily_asc_dict[f'day_{t1_day}_mean'] = float(t1_row['mean_asc'])
         t1_daily_asc_dict[f'day_{t1_day}_sd'] = float(t1_row['sd_asc'])
 
@@ -2158,6 +1714,7 @@ def _(
 
     t1_table1_data = {
         "site_id": site_name,
+        "analysis_filter": analysis_filter_qc,
         "demographics": {
             "total_patients": int(t1_total_patients),
             "age_mean": float(t1_mean_age) if t1_mean_age is not None else "NOT_AVAILABLE",
@@ -2212,7 +1769,7 @@ def _(
             "dasc_per_1000_pd": float(t1_dasc_per_1000_pd),
             "afd_mean_rate": float(t1_afd_mean_rate),
             "afd_sd_rate": float(t1_afd_sd_rate),
-            "afd_mean_pct_of_icu_days": float(t1_afd_mean_pct)
+            "afd_mean_pct_of_patient_calendar_days": float(t1_afd_mean_pct)
         },
         "outcomes": {
             "total_patient_days": int(t1_total_patient_days),
@@ -2441,7 +1998,7 @@ def _(
     t1_table1_rows.append({'Category': 'ASC Scores', 'Variable': 'Antibiotic Spectrum Scores (mean, SD per day)',
                        'Value': '', 'n_missing': '', 'Notes': ''})
 
-    for t1_day in range(11):  # Days 0-10
+    for t1_day in range(1, 11):  # Hospital days 1-10
         t1_mean_key = f'day_{t1_day}_mean'
         t1_sd_key = f'day_{t1_day}_sd'
         if t1_mean_key in t1_daily_asc_dict:
@@ -2454,7 +2011,7 @@ def _(
     t1_table1_rows.append({'Category': 'ASC Scores', 'Variable': 'DASC (days of ASC) per 1000 PD',
                        'Value': f"{t1_dasc_per_1000_pd:.2f}", 'n_missing': '', 'Notes': ''})
 
-    t1_table1_rows.append({'Category': 'AFD', 'Variable': 'Antibiotic-Free Days (mean % of ICU days)',
+    t1_table1_rows.append({'Category': 'AFD', 'Variable': 'Antibiotic-Free Days (mean % of hospital calendar days)',
                        'Value': f"{t1_afd_mean_pct:.1f}%", 'n_missing': '', 'Notes': ''})
     t1_table1_rows.append({'Category': 'AFD', 'Variable': 'AFD rate (mean ± SD)',
                        'Value': f"{t1_afd_mean_rate:.3f} ± {t1_afd_sd_rate:.3f}", 'n_missing': '', 'Notes': ''})

@@ -50,6 +50,29 @@ def discover_sites(base_path="."):
     return sorted(sites)
 
 
+def validate_analysis_filters(sites):
+    """Prevent aggregation of outputs generated with different ADT filters."""
+    selections = {}
+    for site in sites:
+        path = os.path.join(site, RESULTS_FOLDER, "analysis_filter.json")
+        selected = []
+        if os.path.exists(path):
+            with open(path) as handle:
+                selected = json.load(handle).get("selected_locations", [])
+        # Older result folders without filter metadata represent all days.
+        selections[site] = sorted(selected)
+    reference = next(iter(selections.values()))
+    mismatched = {
+        site: selected for site, selected in selections.items() if selected != reference
+    }
+    if mismatched:
+        raise ValueError(
+            "Cannot merge different ADT location filters. Rerun sites with the "
+            f"same selection. Mismatches: {mismatched}"
+        )
+    print(f"  ✓ Consistent ADT location filter across sites: {reference or 'ALL'}")
+
+
 # ============================================================================
 # TABLE 1 AGGREGATION FUNCTIONS
 # ============================================================================
@@ -692,18 +715,18 @@ def create_combined_asc_by_window_plot(df, output_dir):
     # Plot each site
     for site in df['site'].unique():
         site_data = df[df['site'] == site]
-        ax.plot(site_data['window_num'], site_data['mean_asc'],
+        ax.plot(site_data['hospital_day'], site_data['mean_asc'],
                 marker='o', linewidth=2, markersize=6, label=site.upper())
 
         # Add confidence intervals
-        ax.fill_between(site_data['window_num'],
+        ax.fill_between(site_data['hospital_day'],
                         site_data['lower_ci_asc'],
                         site_data['upper_ci_asc'],
                         alpha=0.2)
 
-    ax.set_xlabel('Window Number (Days)', fontsize=12)
-    ax.set_ylabel('Mean ASC Score', fontsize=12)
-    ax.set_title('Antibiotic Spectrum Coverage (ASC) by Time Window - Multi-Site Comparison',
+    ax.set_xlabel('Hospital Calendar Day (Admission = Day 1)', fontsize=12)
+    ax.set_ylabel('Mean Daily DASC', fontsize=12)
+    ax.set_title('DASC by Hospital Calendar Day - Multi-Site Comparison',
                  fontsize=14, fontweight='bold')
     ax.legend()
     ax.grid(True, alpha=0.3)
@@ -728,6 +751,7 @@ def main():
         print("  ✗ No site folders found!")
         return
     print(f"  ✓ Found {len(sites)} sites: {', '.join(sites)}")
+    validate_analysis_filters(sites)
 
     # Create output directory
     output_dir = os.path.join(OUTPUT_FOLDER, RESULTS_FOLDER)
