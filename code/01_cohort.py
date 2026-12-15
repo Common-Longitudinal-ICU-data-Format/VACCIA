@@ -96,7 +96,7 @@ def _():
     from clifpy import (
         Adt,
         ClifOrchestrator,
-        CrrtTherapy,
+        RenalReplacementTherapy,
         HospitalDiagnosis,
         Hospitalization,
         Labs,
@@ -118,11 +118,9 @@ def _():
     print("=== FLAME-ICU: Cohort Generation ===")
     print("Setting up environment...")
     return (
-        Adt,
         ClifOrchestrator,
-        CrrtTherapy,
+        RenalReplacementTherapy,
         HospitalDiagnosis,
-        Hospitalization,
         Labs,
         MedicationAdminContinuous,
         MicrobiologyNonculture,
@@ -526,9 +524,9 @@ def _(
     cohort_no_readmit,
     consort_counts,
     encounter_mapping,
-    source_ids_for_encounters,
-    remap_to_encounters,
     pd,
+    remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # EXCLUSION: Immunocompromised (neutrophils_absolute < 500)
     print("Checking for immunocompromised patients (neutrophils_absolute < 500)...")
@@ -883,7 +881,7 @@ def _(mo):
 
 
 @app.cell
-def _(cohort_no_early_death, patient_df, pd, consort_counts):
+def _(cohort_no_early_death, consort_counts, patient_df, pd):
     # Merge with patient demographics
     print("Adding patient demographics...")
 
@@ -991,8 +989,8 @@ def _(
     apply_outlier_handling,
     cohort_df,
     encounter_mapping,
-    source_ids_for_encounters,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # Load vitals data using clifpy Vitals table (after cohort is created to reduce memory usage)
     print("Loading vitals data for cohort using clifpy...")
@@ -1104,8 +1102,8 @@ def _(
     MedicationAdminContinuous,
     cohort_df,
     encounter_mapping,
-    source_ids_for_encounters,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # Load medications data for vasopressors
     print("Loading medication data for vasopressors using clifpy...")
@@ -1214,8 +1212,8 @@ def _(
     apply_outlier_handling,
     cohort_df,
     encounter_mapping,
-    source_ids_for_encounters,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # Load labs data for WBC and creatinine
     print("Loading labs data (WBC, creatinine) using clifpy...")
@@ -1331,8 +1329,8 @@ def _(
     RespiratorySupport,
     cohort_df,
     encounter_mapping,
-    source_ids_for_encounters,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # Load respiratory support data for NIPPV and HFNO
     print("Loading respiratory support data using clifpy...")
@@ -1444,12 +1442,12 @@ def _(mo):
 
 
 @app.cell
-def _(CrrtTherapy, cohort_df, encounter_mapping, remap_to_encounters):
+def _(RenalReplacementTherapy, cohort_df, encounter_mapping, remap_to_encounters):
     # RUSH/clifpy may expose CRRT IDs as numeric-like strings with a ".0"
     # suffix, unlike other source tables. Load once, canonicalize IDs without
     # float rounding, and share mapped records with ICU/AKI and DASC.
     print("Loading and remapping CRRT data for ICU features and DASC...")
-    crrt_table = CrrtTherapy.from_file(
+    crrt_table = RenalReplacementTherapy.from_file(
         config_path='clif_config.json',
         columns=[
             'hospitalization_id', 'recorded_dttm',
@@ -1553,8 +1551,8 @@ def _(
     MicrobiologyNonculture,
     cohort_with_crrt,
     encounter_mapping,
-    source_ids_for_encounters,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # Load C. diff microbiology data
     print("\n=== Loading C. diff Microbiology Data ===")
@@ -1664,10 +1662,10 @@ def _(
     Labs,
     apply_outlier_handling,
     cohort_with_cdiff,
-    pd,
     encounter_mapping,
-    source_ids_for_encounters,
+    pd,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # Calculate baseline creatinine (measured or estimated)
     print("\n=== AKI Staging: Calculating Baseline Creatinine ===")
@@ -1775,8 +1773,8 @@ def _(
     apply_outlier_handling,
     cohort_with_baseline,
     encounter_mapping,
-    source_ids_for_encounters,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     # Load creatinine for AKI window (ICU stay only)
     print("\n=== Loading AKI Window Creatinine (ICU stay only) ===")
@@ -2003,11 +2001,11 @@ def _():
 def _(
     adt_df,
     co_sofa,
+    encounter_mapping,
     hosp_df,
     patient_df,
-    sofa_cohort_ids,
-    encounter_mapping,
     remap_to_encounters,
+    sofa_cohort_ids,
 ):
     # Load required tables for SOFA computation
     print("Loading tables for SOFA computation...")
@@ -2449,13 +2447,12 @@ def _(mo):
 def _(
     Labs,
     Vitals,
-    crrt_all_mapped_df,
-    cohort_with_sofa,
     apply_outlier_handling,
-    pd,
+    cohort_with_sofa,
+    crrt_all_mapped_df,
     encounter_mapping,
-    source_ids_for_encounters,
     remap_to_encounters,
+    source_ids_for_encounters,
 ):
     from clifpy.tables import MedicationAdminIntermittent
     from dasc_pipeline import load_dasc_reference
@@ -2535,7 +2532,6 @@ def _(
         ['hospitalization_id', 'recorded_dttm', 'crrt_mode_category'],
     ].copy()
     print(f"DASC CRRT source rows: {len(dasc_crrt_mode_df):,}")
-
     return (
         dasc_creatinine_df,
         dasc_crrt_mode_df,
@@ -2587,7 +2583,7 @@ def _(
     print(f"  Antibiotic columns: {len(_dasc_antibiotics)}")
     print("QC summary (aggregate counts only):")
     print(json.dumps(dasc_input_qc, indent=2))
-    return dasc_daily_input, dasc_input_qc
+    return (dasc_daily_input,)
 
 
 @app.cell
