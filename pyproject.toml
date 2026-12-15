@@ -5,7 +5,7 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
-    "clifpy>=0.3.0",
+    "clifpy==3.0.1",
     "marimo>=0.16.0",
     "pandas>=2.0.0",
     "numpy>=1.24.0",

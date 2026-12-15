@@ -17,7 +17,7 @@ import pandas as pd
 import warnings
 from pathlib import Path
 
-from clifpy.clif_orchestrator import ClifOrchestrator
+from clifpy import ClifOrchestrator
 from clifpy.utils.sofa import REQUIRED_SOFA_CATEGORIES_BY_TABLE
 
 warnings.filterwarnings('ignore')

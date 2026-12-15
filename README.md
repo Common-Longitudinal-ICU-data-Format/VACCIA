@@ -52,6 +52,10 @@ uv run python code/00_stitch_encounters.py
 
 The optional `stitch_time_interval_hours` setting in `clif_config.json` defaults to 6. Every clinical-table load in later steps uses original source IDs for filtering and then remaps records to the stitched encounter ID.
 
+The pipeline currently analyzes CLIF 2.1-formatted source tables. Keep
+`clif_version` set to `"2.1"` when using CLIFpy 3.x; change it to `"3.0"` only
+after migrating the source data and reviewing the schema/value changes.
+
 #### Step 1: Generate ICU Cohort
 
 This step applies the existing cohort criteria to stitched encounters and creates consort outputs, clinical features, SOFA scores, and the admission-to-discharge DASC calendar-day input with ordered daily ADT locations.
@@ -86,13 +90,14 @@ Rename `clif_config_template.json` to `clif_config.json` and update it with your
     "data_directory": "/path/to/your/clif/data",
     "filetype": "parquet",
     "timezone": "US/Central",
+    "clif_version": "2.1",
     "stitch_time_interval_hours": 6
 }
 ```
 
 ### 6. Prepare the DASC Reference File
 
-`Antibiotic Spectrum/carry_forward_dosing.csv` is the controlling antibiotic reference. It defines all 76 included antibiotics, ASC scores, renal-band thresholds, and carry-forward days by CrCl/RRT status. Medication filters and output columns are derived from this file; the older two-column spectrum-scoring CSV is not used to select antibiotics.
+`code/carry_forward_dosing.csv` is the controlling antibiotic reference. It defines all 76 included antibiotics, ASC scores, renal-band thresholds, and carry-forward days by CrCl/RRT status. Medication filters and output columns are derived from this file. `code/antibiotic_spectrum_scoring.csv` is retained as a legacy scalar-score reference only; it is not used to select antibiotics or construct DASC.
 
 ## Required CLIF Tables
 

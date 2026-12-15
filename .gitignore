@@ -4,6 +4,8 @@ output/
 *.log
 *.parquet
 *.csv
+!/code/carry_forward_dosing.csv
+!/code/antibiotic_spectrum_scoring.csv
 PHI_DATA/
 *.png
 *.json

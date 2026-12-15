@@ -8,10 +8,37 @@ from encounter_pipeline import (
     prepare_stitched_tables,
     remap_to_encounters,
     source_ids_for_encounters,
+    string_ids,
 )
 
 
 class EncounterPipelineTests(unittest.TestCase):
+    def test_string_ids_normalizes_stringified_integer_floats_exactly(self):
+        values = pd.Series(
+            [
+                "100240485329.0",
+                "9007199254740993.0",
+                "00123.000",
+                "9007199254740993",
+                "12.5",
+                pd.NA,
+            ],
+            dtype="string",
+        )
+        normalized = string_ids(values)
+        expected = pd.Series(
+            [
+                "100240485329",
+                "9007199254740993",
+                "00123",
+                "9007199254740993",
+                "12.5",
+                pd.NA,
+            ],
+            dtype="string",
+        )
+        pd.testing.assert_series_equal(normalized, expected)
+
     def test_stitch_consolidate_and_remap_large_ids(self):
         large_id = 2**53 + 1
         source_ids = [large_id + offset for offset in range(4)] + [9001]

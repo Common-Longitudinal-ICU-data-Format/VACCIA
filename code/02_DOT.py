@@ -29,7 +29,7 @@ def _(mo):
     - **Raw DASC:** actual-administration-only spectrum score, retained for audit.
 
     The 76 antibiotic columns and all renal/RRT carry-forward decisions are driven
-    by `Antibiotic Spectrum/carry_forward_dosing.csv`.
+    by `code/carry_forward_dosing.csv`.
     """
     )
     return
@@ -49,8 +49,8 @@ def _():
     from pathlib import Path
     if str(Path.cwd()) not in sys.path:
         sys.path.insert(0, str(Path.cwd()))
-    from clifpy.tables import MedicationAdminIntermittent, HospitalDiagnosis
-    from clifpy.utils.comorbidity import calculate_elix, calculate_cci
+    from clifpy import HospitalDiagnosis, MedicationAdminIntermittent, calculate_cci
+    from clifpy.utils.comorbidity import calculate_elix
     from encounter_pipeline import (
         load_encounter_mapping,
         remap_to_encounters,
@@ -143,6 +143,14 @@ def _(
     )
 
     hosp_dx_table.df = remap_to_encounters(hosp_dx_table.df, encounter_mapping)
+    # CLIFpy may return this categorical code format in lowercase (e.g.
+    # "icd10cm"), while its comorbidity utilities accept "ICD10CM".
+    hosp_dx_table.df['diagnosis_code_format'] = (
+        hosp_dx_table.df['diagnosis_code_format']
+        .astype('string')
+        .str.strip()
+        .str.upper()
+    )
     print(f"Hospital diagnosis data loaded: {len(hosp_dx_table.df):,} records")
     print(f"  Unique hospitalizations: {hosp_dx_table.df['hospitalization_id'].nunique():,}")
     print(f"  ICD10CM codes: {(hosp_dx_table.df['diagnosis_code_format'] == 'ICD10CM').sum():,}")
@@ -268,7 +276,7 @@ def _(Path, cohort_ids, pd):
         Path('PHI_DATA/dasc_calendar_day_input.parquet')
     )
     dasc_reference = load_dasc_reference(
-        'Antibiotic Spectrum/carry_forward_dosing.csv'
+        'code/carry_forward_dosing.csv'
     )
     _dasc_antibiotics = (
         dasc_reference['med_category'].drop_duplicates().tolist()

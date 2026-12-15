@@ -93,9 +93,20 @@ def _():
     from pathlib import Path
     if str(Path.cwd()) not in sys.path:
         sys.path.insert(0, str(Path.cwd()))
-    from clifpy.tables import Adt, Hospitalization, Patient, MedicationAdminContinuous, Labs, Vitals, RespiratorySupport, CrrtTherapy, MicrobiologyNonculture, HospitalDiagnosis
-    from clifpy.clif_orchestrator import ClifOrchestrator
-    from clifpy.utils.outlier_handler import apply_outlier_handling
+    from clifpy import (
+        Adt,
+        ClifOrchestrator,
+        CrrtTherapy,
+        HospitalDiagnosis,
+        Hospitalization,
+        Labs,
+        MedicationAdminContinuous,
+        MicrobiologyNonculture,
+        Patient,
+        RespiratorySupport,
+        Vitals,
+        apply_outlier_handling,
+    )
     from encounter_pipeline import (
         load_encounter_mapping,
         remap_to_encounters,
@@ -681,152 +692,173 @@ def _(cohort_df, consort_counts, json, os, plt):
     if len(cohort_df) != consort_counts['final']['n']:
         raise ValueError("CONSORT final count does not match the saved analytic cohort")
     # Create CONSORT flowchart
-    def create_consort_flowchart(counts, output_path='PHI_DATA/consort_flowchart.png'):
+    def create_consort_flowchart(
+        counts, output_path='RESULTS_UPLOAD_ME/consort_flowchart.png'
+    ):
         """
-        Generate a CONSORT-style inclusion/exclusion flowchart.
+        Generate a publication-ready CONSORT-style cohort flow diagram.
+
+        The main pathway shows the population remaining after each criterion;
+        each exclusion is shown as its own, clearly connected side branch.
         """
-        fig, ax = plt.subplots(figsize=(14, 18))
-        ax.set_xlim(0, 12)
-        ax.set_ylim(0, 22)
+        from matplotlib.patches import FancyBboxPatch
+
+        fig, ax = plt.subplots(figsize=(11.5, 20.5))
+        ax.set_xlim(0, 14)
+        ax.set_ylim(-5.2, 22.4)
         ax.axis('off')
 
-        # Colors
-        inclusion_color = '#B3D9FF'  # Light blue
-        exclusion_color = '#FFFFB3'  # Light yellow
-        final_color = '#B3FFB3'      # Light green
-
-        # Y positions for flow
-        y_pos = {
-            'initial': 20,
-            'year_adult': 17,
-            'hospital_type': 14,
-            'first_icu': 11,
-            'ed_to_icu': 8,
-            'exclusions': 5,
-            'final': 1.5
+        # Restrained, print-friendly palette. Blue identifies the selection
+        # pathway, coral the exclusion branches, and teal the analytic cohort.
+        palette = {
+            'main': '#E8F1F8',
+            'main_edge': '#2E5873',
+            'exclusion': '#FDECE7',
+            'exclusion_edge': '#B7472A',
+            'final': '#DDF3ED',
+            'final_edge': '#13745F',
+            'text': '#172B3A',
         }
+        main_x, branch_x = 4.65, 10.65
+        main_width, branch_width, box_height = 5.35, 4.3, 1.35
 
-        # Box dimensions
-        box_width = 4
-        box_height = 1.5
-
-        def draw_box(x, y, text, color, fontsize=9):
-            """Draw a rounded box with text."""
-            box = plt.Rectangle((x - box_width/2, y - box_height/2),
-                                box_width, box_height,
-                                facecolor=color, edgecolor='black',
-                                linewidth=1.5, zorder=2,
-                                joinstyle='round')
+        def draw_box(x, y, text, *, fill, edge, width, bold=False, fontsize=10):
+            box = FancyBboxPatch(
+                (x - width / 2, y - box_height / 2), width, box_height,
+                boxstyle='round,pad=0.035,rounding_size=0.08',
+                facecolor=fill, edgecolor=edge, linewidth=1.4, zorder=3,
+            )
             ax.add_patch(box)
-            ax.text(x, y, text, ha='center', va='center',
-                   fontsize=fontsize, wrap=True, zorder=3)
+            ax.text(
+                x, y, text, ha='center', va='center', color=palette['text'],
+                fontsize=fontsize, linespacing=1.25,
+                fontweight='semibold' if bold else 'normal', zorder=4,
+            )
 
-        def draw_arrow(x1, y1, x2, y2, color='black'):
-            """Draw an arrow between two points."""
-            ax.annotate('', xy=(x2, y2 + box_height/2),
-                       xytext=(x1, y1 - box_height/2),
-                       arrowprops=dict(arrowstyle='->', color=color, lw=1.5))
+        def vertical_arrow(top_y, bottom_y):
+            ax.annotate(
+                '', xy=(main_x, bottom_y + box_height / 2),
+                xytext=(main_x, top_y - box_height / 2),
+                arrowprops=dict(arrowstyle='-|>', color=palette['main_edge'],
+                                lw=1.35, shrinkA=2, shrinkB=2),
+                zorder=2,
+            )
 
-        # Main flow (center x = 5)
-        main_x = 5
+        def branch_arrow(source_y, destination_y):
+            ax.annotate(
+                '', xy=(branch_x - branch_width / 2, destination_y),
+                xytext=(main_x + main_width / 2, source_y),
+                arrowprops=dict(
+                    arrowstyle='-|>', color=palette['exclusion_edge'], lw=1.2,
+                    connectionstyle='angle3,angleA=0,angleB=90',
+                    shrinkA=2, shrinkB=3,
+                ),
+                zorder=2,
+            )
 
-        # 1. Initial box
-        if 'initial' in counts:
-            text = f"Total hospitalizations\nN = {counts['initial']['n']:,}"
-            draw_box(main_x, y_pos['initial'], text, inclusion_color)
+        selection_steps = [
+            ('initial', 'Hospitalizations assessed for eligibility'),
+            ('year_adult', 'Adults aged ≥18 years\nadmitted 2018–2024'),
+            ('hospital_type', 'Academic or community hospitals\n(LTACH excluded)'),
+            ('first_icu', 'First ICU admission\n(any ICU type)'),
+            ('ed_to_icu', 'ICU admission via emergency department'),
+        ]
+        selection_y = [20.1, 17.75, 15.4, 13.05, 10.7]
+        previous_y = None
+        for (key, label), y in zip(selection_steps, selection_y):
+            if key not in counts:
+                continue
+            draw_box(
+                main_x, y, f'{label}\nN = {counts[key]["n"]:,}',
+                fill=palette['main'], edge=palette['main_edge'], width=main_width,
+            )
+            if previous_y is not None:
+                vertical_arrow(previous_y, y)
+            previous_y = y
 
-        # 2. Year & Adult filter
-        if 'year_adult' in counts:
-            text = f"Adults (≥18), 2018-2024\nN = {counts['year_adult']['n']:,}"
-            draw_box(main_x, y_pos['year_adult'], text, inclusion_color)
-            draw_arrow(main_x, y_pos['initial'], main_x, y_pos['year_adult'])
+        exclusions = [
+            (
+                'excl_48hr_readmit',
+                'Excluded: prior hospitalization\nwithin 48 hours',
+                'Remaining after 48-hour\nreadmission exclusion',
+            ),
+            (
+                'excl_immunocompromised',
+                'Excluded: immunocompromised host\n(neutrophils <500)',
+                'Remaining after immunocompromise\nexclusion',
+            ),
+            (
+                'excl_short_hospital_los',
+                'Excluded: hospital length of stay\n<96 hours',
+                'Remaining after hospital LOS\nexclusion',
+            ),
+            (
+                'excl_early_death',
+                'Excluded: death within 6 hours\nof ICU arrival',
+                'Remaining after early-death\nexclusion',
+            ),
+            (
+                'excl_negative_icu_los',
+                'Excluded: negative ICU length of stay\n(data-quality exclusion)',
+                'Remaining after ICU LOS data-quality\nexclusion',
+            ),
+        ]
+        remaining_y = [8.3, 5.95, 3.6, 1.25, -1.1]
+        source_y = selection_y[-1]
+        for (key, label, remaining_label), y in zip(exclusions, remaining_y):
+            if key not in counts:
+                continue
+            branch_y = (source_y + y) / 2
+            draw_box(
+                branch_x, branch_y,
+                f'{label}\nn = {counts[key]["n_excluded"]:,}',
+                fill=palette['exclusion'], edge=palette['exclusion_edge'],
+                width=branch_width, fontsize=9.2,
+            )
+            branch_arrow(source_y, branch_y)
+            draw_box(
+                main_x, y,
+                f'{remaining_label}\nN = {counts[key]["n_remaining"]:,}',
+                fill=palette['main'], edge=palette['main_edge'], width=main_width,
+                fontsize=9.35,
+            )
+            vertical_arrow(source_y, y)
+            source_y = y
 
-        # 3. Hospital type filter
-        if 'hospital_type' in counts:
-            text = f"Academic/Community hospital\n(exclude LTACH)\nN = {counts['hospital_type']['n']:,}"
-            draw_box(main_x, y_pos['hospital_type'], text, inclusion_color)
-            draw_arrow(main_x, y_pos['year_adult'], main_x, y_pos['hospital_type'])
-
-        # 4. First ICU
-        if 'first_icu' in counts:
-            text = f"First ICU admission\n(all ICU types)\nN = {counts['first_icu']['n']:,}"
-            draw_box(main_x, y_pos['first_icu'], text, inclusion_color)
-            draw_arrow(main_x, y_pos['hospital_type'], main_x, y_pos['first_icu'])
-
-        # 5. ED to ICU
-        if 'ed_to_icu' in counts:
-            text = f"Admitted via ED\nN = {counts['ed_to_icu']['n']:,}"
-            draw_box(main_x, y_pos['ed_to_icu'], text, inclusion_color)
-            draw_arrow(main_x, y_pos['first_icu'], main_x, y_pos['ed_to_icu'])
-
-        # Exclusions box (right side)
-        excl_x = 9.5
-        excl_y = y_pos['exclusions']
-
-        # Calculate total exclusions
-        exclusion_items = []
-        if 'excl_48hr_readmit' in counts:
-            exclusion_items.append(f"Prior hospitalization <48h: n={counts['excl_48hr_readmit']['n_excluded']:,}")
-        if 'excl_immunocompromised' in counts:
-            exclusion_items.append(f"Immunocompromised: n={counts['excl_immunocompromised']['n_excluded']:,}")
-        if 'excl_short_hospital_los' in counts:
-            exclusion_items.append(f"Hospital LOS <96h: n={counts['excl_short_hospital_los']['n_excluded']:,}")
-        if 'excl_early_death' in counts:
-            exclusion_items.append(f"Died <6h of ICU: n={counts['excl_early_death']['n_excluded']:,}")
-        if 'excl_negative_icu_los' in counts:
-            exclusion_items.append(f"Negative ICU LOS: n={counts['excl_negative_icu_los']['n_excluded']:,}")
-
-        total_excluded = sum([
-            counts.get('excl_48hr_readmit', {}).get('n_excluded', 0),
-            counts.get('excl_immunocompromised', {}).get('n_excluded', 0),
-            counts.get('excl_short_hospital_los', {}).get('n_excluded', 0),
-            counts.get('excl_early_death', {}).get('n_excluded', 0),
-            counts.get('excl_negative_icu_los', {}).get('n_excluded', 0)
-        ])
-
-        if exclusion_items:
-            excl_text = "EXCLUDED\n" + "\n".join(exclusion_items) + f"\n\nTotal excluded: n={total_excluded:,}"
-            # Larger box for exclusions
-            excl_box = plt.Rectangle((excl_x - 2.5, excl_y - 2),
-                                     5, 4,
-                                     facecolor=exclusion_color, edgecolor='black',
-                                     linewidth=1.5, zorder=2)
-            ax.add_patch(excl_box)
-            ax.text(excl_x, excl_y, excl_text, ha='center', va='center',
-                   fontsize=8, wrap=True, zorder=3)
-
-            # Arrow from ED to ICU to exclusions
-            ax.annotate('', xy=(excl_x - 2.5, excl_y),
-                       xytext=(main_x + box_width/2, y_pos['ed_to_icu']),
-                       arrowprops=dict(arrowstyle='->', color='red', lw=1.5))
-
-        # Arrow from exclusions area to final
-        draw_arrow(main_x, y_pos['ed_to_icu'] - 1, main_x, y_pos['final'] + 1)
-
-        # Final cohort box
         if 'final' in counts:
-            text = f"FINAL ANALYTIC COHORT\nN = {counts['final']['n']:,}"
-            # Larger final box
-            final_box = plt.Rectangle((main_x - 2, y_pos['final'] - 0.75),
-                                      4, 1.5,
-                                      facecolor=final_color, edgecolor='black',
-                                      linewidth=2, zorder=2)
-            ax.add_patch(final_box)
-            ax.text(main_x, y_pos['final'], text, ha='center', va='center',
-                   fontsize=10, fontweight='bold', wrap=True, zorder=3)
+            final_y = -3.45
+            draw_box(
+                main_x, final_y,
+                f'FINAL ANALYTIC COHORT\nN = {counts["final"]["n"]:,}',
+                fill=palette['final'], edge=palette['final_edge'],
+                width=main_width, bold=True, fontsize=10.5,
+            )
+            vertical_arrow(source_y, final_y)
 
-        # Title
-        ax.set_title('CONSORT Flow Diagram: ICU Cohort Selection',
-                    fontsize=14, fontweight='bold', y=0.98)
+        ax.text(
+            main_x, 22.0, 'CONSORT Flow Diagram', ha='center', va='bottom',
+            color=palette['text'], fontsize=16, fontweight='bold',
+        )
+        ax.text(
+            main_x, 21.55, 'ICU cohort selection', ha='center', va='bottom',
+            color='#557080', fontsize=10.5,
+        )
+        ax.text(
+            main_x, -4.45,
+            'Counts are sequential; each exclusion is applied to the population remaining from the preceding step.',
+            ha='center', va='top', color='#557080', fontsize=8.6,
+        )
 
-        plt.tight_layout()
-        plt.savefig(output_path, dpi=300, bbox_inches='tight', facecolor='white')
+        fig.subplots_adjust(left=0.04, right=0.98, top=0.97, bottom=0.06)
+        plt.savefig(output_path, dpi=300, bbox_inches='tight', pad_inches=0.12,
+                    facecolor='white')
         print(f"CONSORT flowchart saved to: {output_path}")
 
         return fig
 
-    # Create PHI_DATA directory if needed
+    # Create output directories if needed.
     os.makedirs('PHI_DATA', exist_ok=True)
+    os.makedirs('RESULTS_UPLOAD_ME', exist_ok=True)
 
     # Generate flowchart
     consort_fig = create_consort_flowchart(consort_counts)
@@ -1413,9 +1445,9 @@ def _(mo):
 
 @app.cell
 def _(CrrtTherapy, cohort_df, encounter_mapping, remap_to_encounters):
-    # RUSH stores CRRT IDs numerically, unlike other source tables. Load the
-    # complete table once, canonicalize IDs without float rounding, and share
-    # the mapped records between ICU/AKI features and the later DASC builder.
+    # RUSH/clifpy may expose CRRT IDs as numeric-like strings with a ".0"
+    # suffix, unlike other source tables. Load once, canonicalize IDs without
+    # float rounding, and share mapped records with ICU/AKI and DASC.
     print("Loading and remapping CRRT data for ICU features and DASC...")
     crrt_table = CrrtTherapy.from_file(
         config_path='clif_config.json',
@@ -2087,12 +2119,23 @@ def _(co_sofa):
         save_to_table=True
     )
 
-    # Check conversion results
+    # CLIFpy 3.x stores conversion summaries as a Polars DataFrame. Normalize
+    # just this small summary to pandas because the surrounding analysis uses
+    # pandas operations and remains compatible with older CLIFpy releases.
     conversion_counts = co_sofa.medication_admin_continuous.conversion_counts
-    success_count = conversion_counts[conversion_counts['_convert_status'] == 'success']['count'].sum()
-    total_count = conversion_counts['count'].sum()
+    if hasattr(conversion_counts, "to_pandas"):
+        conversion_counts = conversion_counts.to_pandas()
 
-    print(f"Unit conversion complete: {success_count:,} / {total_count:,} successful ({100*success_count/total_count:.1f}%)")
+    success_count = conversion_counts.loc[
+        conversion_counts["_convert_status"].eq("success"), "count"
+    ].sum()
+    total_count = conversion_counts["count"].sum()
+    success_pct = 100 * success_count / total_count if total_count else 0.0
+
+    print(
+        f"Unit conversion complete: {success_count:,} / {total_count:,} "
+        f"successful ({success_pct:.1f}%)"
+    )
     return
 
 
@@ -2419,7 +2462,7 @@ def _(
 
     print("=== Preparing DASC Daily Input Sources ===")
     dasc_reference = load_dasc_reference(
-        'Antibiotic Spectrum/carry_forward_dosing.csv'
+        'code/carry_forward_dosing.csv'
     )
     _dasc_antibiotics = (
         dasc_reference['med_category'].drop_duplicates().tolist()

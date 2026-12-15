@@ -12,8 +12,14 @@ logs, and optional multi-site merge products.
   analytic cohort and daily input; `dasc_pipeline.py` implements the
   calendar-day, ADT, renal, DOT, and regimen logic; `code/02_DOT.py` creates
   Step 2 outputs and the first-ICU subset; `VACCIA/merge_sites.py` makes the
-  optional cross-site products. `code/test_encounter_pipeline.py` and
-  `code/test_dasc_pipeline.py` are regression tests, not data exports.
+  optional cross-site products. Step 2 trims and uppercases
+  `diagnosis_code_format` before the clifpy comorbidity scorers because RUSH
+  stores the ICD-10-CM label in lowercase. `code/test_encounter_pipeline.py`
+  and `code/test_dasc_pipeline.py` are regression tests, not data exports.
+- **Identifier normalization:** Source IDs remain exact strings. Integer-valued
+  numeric IDs and CLIFpy strings with a zero-only decimal suffix (for example,
+  `"123456789012.0"`) are normalized without float conversion, preserving
+  large integer identifiers.
 - **PHI/restricted:** Everything under `PHI_DATA/` is patient- or
   encounter-level and must not be shared outside the institution.
 - **Aggregate outputs:** `RESULTS_UPLOAD_ME/` contains site-level summary
@@ -51,7 +57,7 @@ built independently from the full-encounter regimen sequence.
 
 ### Controlling antibiotic reference (input, not generated)
 
-`Antibiotic Spectrum/carry_forward_dosing.csv` is read by Steps 1 and 2. It is
+`code/carry_forward_dosing.csv` is read by Steps 1 and 2. It is
 the authority for the included antibiotic set, normalization to the 76 daily
 flag names in the following daily-input section, ASC score, routes, renal/RRT
 dosing intervals, verification status, notes, and source attribution. It has
@@ -258,7 +264,7 @@ An antibiotic flag is 1 when at least one in-window MAR row is `given` or
 actions, or multiple doses as more than one daily flag.
 
 The 76 generated antibiotic columns are controlled by
-`Antibiotic Spectrum/carry_forward_dosing.csv`:
+`code/carry_forward_dosing.csv`:
 
 ```text
 amoxicillin_clavulanate, ampicillin_sulbactam, ceftazidime_avibactam,
@@ -280,6 +286,11 @@ gentamicin, tobramycin, plazomicin
 
 The reference CSV, rather than this documentation list, is authoritative if
 the antibiotic set changes.
+
+`code/antibiotic_spectrum_scoring.csv` is the older two-column `Antibiotic`,
+`Score` file. It is retained for legacy reference only; the pipeline does not
+read it. Its scalar scores do not contain organism-level coverage data and
+cannot resolve equal-score regimen transitions.
 
 ### `PHI_DATA/dasc_daily_input_qc.json`
 

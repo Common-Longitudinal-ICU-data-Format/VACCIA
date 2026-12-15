@@ -3,5 +3,6 @@
     "data_directory": "/Users/path/clif",
     "filetype": "parquet",
     "timezone": "US/Central",
+    "clif_version": "2.1",
     "stitch_time_interval_hours": 6
 }

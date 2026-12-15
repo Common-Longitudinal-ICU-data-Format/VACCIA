@@ -37,7 +37,7 @@ import pandas as pd
 from typing import List, Optional
 
 # clifpy imports
-from clifpy.tables import (
+from clifpy import (
     Adt,
     Hospitalization,
     Patient,

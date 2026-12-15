@@ -1,0 +1,80 @@
+﻿antibiotic_class,antibiotic,asc_score,route,CrCl >50 mL/min,CrCl 31-50 mL/min,CrCl 10-30 mL/min,CrCl < 10 mL/min,Anephric/HD*,CRRT (CVVHD),verify,notes,source (1),source
+β-Lactam/β-lactamase inhibitor,Amoxicillin-clavulanate,7,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+β-Lactam/β-lactamase inhibitor,Ampicillin-sulbactam,8,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+β-Lactam/β-lactamase inhibitor,Ceftazidime-avibactam,8,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,VUMC,NW
+β-Lactam/β-lactamase inhibitor,Ceftolozane-tazobactam,8,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+β-Lactam/β-lactamase inhibitor,Ticarcillin-clavulanate,10,IV,1,1,1,1,1,1,Y,Discontinued product; q24h maximum at CrCl <10 applies when hepatic dysfunction is also present.,FDA,
+β-Lactam/β-lactamase inhibitor,Piperacillin-tazobactam,11,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+β-Lactam/β-lactamase inhibitor,Imipenem-cilastatin-relebactam,13,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+β-Lactam/β-lactamase inhibitor,Meropenem-vaborbactam,13,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Carbapenem,Ertapenem,9,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Carbapenem,Doripenem,12,IV,1,1,1,1,1,1,Y,Discontinued product; no labeled recommendation at CrCl <=10. | No numeric CrCl <10 interval was available; carry-forward uses the highest supported treatment/maintenance interval for this antibiotic.,FDA,
+Carbapenem,Imipenem-cilastatin,12,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Carbapenem,Meropenem,12,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Cephalosporin,Cefadroxil,3,PO,1,1,1,1,2,1,Y,daily dosing or more frequent (outpatient regimen not included),VUMC,NW
+Cephalosporin,Cefazolin,3,IV,1,1,1,1,1,1,Y,daily dosing or more frequent (outpatient regimen not included),UCSF,VUMC
+Cephalosporin,Cefixime,3,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Cephalosporin,Cephalexin,3,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Cephalosporin,Cefaclor,4,PO,1,1,1,1,1,1,Y,Collapsed immediate-release q8h and extended-release q12h products.,FDA,
+Cephalosporin,Cefdinir,4,PO,1,1,1,1,,,Y,FDA-labeled adult treatment regimens permit q24h dosing; the UCSF prophylaxis-only row is excluded.,UCSF,VUMC
+Cephalosporin,Cefpodoxime,4,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Cephalosporin,Cefprozil,4,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,VUMC
+Cephalosporin,Cefuroxime,4,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Cephalosporin,Cefiderocol,5,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Cephalosporin,Cefotaxime,6,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Cephalosporin,Cefotetan,6,IV,1,1,1,2,2,1,Y,Longest interval across labeled regimens and renal alternatives.,FDA,
+Cephalosporin,Cefoxitin,6,IV,1,1,1,1,1,1,Y,"Standard dosing, NTM infection: 1 g IV q24h | Standard dosing, NTM infection: 2 g IV q12h | Standard dosing, NTM infection: 2 g IV q8h",UCSF,NW
+Cephalosporin,Ceftazidime,6,IV,1,1,1,1,1,1,Y,daily dosing or more frequent (outpatient regimen not included),UCSF,VUMC
+Cephalosporin,Ceftriaxone,6,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Cephalosporin,Ceftaroline,7,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Cephalosporin,Cefepime,8,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Fluoroquinolone,Ciprofloxacin,9,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Fluoroquinolone,Norfloxacin,9,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Fluoroquinolone,Ofloxacin,9,PO,1,1,1,1,1,1,Y,Systemic oral product only; topical products excluded.,FDA,
+Fluoroquinolone,Gemifloxacin,11,PO,1,1,1,1,1,1,Y,Discontinued product.,FDA,
+Fluoroquinolone,Levofloxacin,12,IV/PO,1,2,2,2,2,1,Y,q48H dosing for systemic infection for CrCl < 50 unless CRRT,UCSF,NW
+Fluoroquinolone,Moxifloxacin,13,IV/PO,1,1,1,1,1,1,Y,All Indications: 400 mg IV/PO q24h,UCSF,
+Fluoroquinolone,Delafloxacin,14,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Folate pathway inhibitor,Sulfamethoxazole-trimethoprim,7,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Fosfomycin,Fosfomycin,8,PO,2,2,2,2,2,2,Y,"daily dosing or more frequent (note that for PO, one dose is sufficient)",UCSF,FDA
+Glycopeptide,Dalbavancin,5,IV,7,7,7,7,7,7,Y,Seven-day interval comes from the two-dose day-1/day-8 regimen; single-dose therapy has no inter-dose interval.,UCSF,VUMC
+Glycopeptide,Telavancin,5,IV,1,1,2,2,2,1,Y,"Source calculates CrCl with IBW, or actual weight if below IBW; <10 has insufficient information. | No numeric CrCl <10 interval was available; carry-forward uses the highest supported treatment/maintenance interval for this antibiotic.",FDA,
+Glycopeptide,Vancomycin IV,5,IV,1,1,2,2,2,1,Y,No numeric CrCl <10 interval was available; carry-forward uses the highest supported treatment/maintenance interval for this antibiotic. | Northwestern IV initial regimen; CrCl <20 is a one-time dose followed by AUC-guided redosing.,UCSF,NW
+Glycopeptide,Oritavancin,6,IV,7,7,7,7,7,7,Y,Single-dose treatment has no recurring interval; it is assigned one carry-forward day and remains verify=Y.,UCSF,
+Glycylcycline,Eravacycline,15,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Glycylcycline,Omadacycline,15,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Glycylcycline,Tigecycline,15,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Lincosamide,Clindamycin,6,IV/PO,1,1,1,1,1,1,Y,"Uncomplicated Infection: 600 mg IV q8h450 mg PO q8h | Bone/Joint Infection: 600 mg PO q8h | Necrotizing Soft Tissue Infection & Group A Streptococcus Infection, Pelvic Inflammatory Disease: 900 mg IV Q8h",UCSF,NW
+Lipopeptide,Daptomycin,6,IV,1,1,2,2,2,1,Y,q48H dosing for systemic infection for CrCl < 50 unless CRRT,UCSF,NW
+Macrolide,Erythromycin,3,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Macrolide,Clarithromycin,5,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,VUMC,NW
+Macrolide,Azithromycin,6,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Monobactam,Aztreonam,4,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Nitrofuran,Nitrofurantoin,7,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Nitroimidazole,Metronidazole,2,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Nitroimidazole,Tinidazole,2,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Oxazolidinone,Linezolid,6,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Oxazolidinone,Tedizolid,6,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,
+Penicillin,Dicloxacillin,2,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Penicillin,Nafcillin,2,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Penicillin,Oxacillin,2,IV/IM,1,1,1,1,1,1,Y,daily dosing or more frequent,NW,FDA
+Penicillin,Penicillin G/V,3,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Penicillin,Amoxicillin,5,PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Penicillin,Ampicillin,5,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Penicillin,Piperacillin,7,IV/IM,1,1,1,1,1,1,Y,daily dosing or more frequent,take from Zosyn,take from Zosyn
+Phenicol,Chloramphenicol,9,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Pleuromutilin,Lefamulin,7,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Polymyxin,Colistimethate (colistin),6,IV,1,1,2,2,2,1,Y,q48H dosing for systemic infection for CrCl < 30 unless CRRT,NW,FDA
+Polymyxin,Polymyxin B,6,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Rifampin,Rifampin,5,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,NW
+Streptogramin,Quinupristin-dalfopristin,5,IV,1,1,1,1,1,1,Y,daily dosing or more frequent,FDA,
+Tetracycline,Doxycycline,7,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+Tetracycline,Tetracycline,7,PO,1,1,1,1,1,,Y,daily dosing or more frequent,FDA,
+Tetracycline,Minocycline,8,IV/PO,1,1,1,1,1,1,Y,daily dosing or more frequent,UCSF,VUMC
+antibiotic_class,antibiotic,asc_score,route,CrCl >60 mL/min,CrCl 40-59 mL/min,CrCl 20-39 mL/min,CrCl < 20 mL/min,Anephric/HD*,CRRT (CVVHD),verify,notes,,
+Aminoglycoside,Amikacin/amikacin liposomal,8,IV/INH,1,2,2,2,2,1,Y,No numeric CrCl <10 interval was available; carry-forward uses the highest supported treatment/maintenance interval for this antibiotic. | Systemic NTM thrice-weekly regimen drives the 72-hour maximum; CrCl <=20 requires conventional dosing by levels. The combined key also includes daily inhaled liposomal amikacin.,UCSF,NW
+Aminoglycoside,Gentamicin,9,IV,1,2,2,2,2,1,Y,No numeric CrCl <10 interval was available; carry-forward uses the highest supported treatment/maintenance interval for this antibiotic. | Extended-interval dosing; CrCl <=20 requires conventional dosing by levels.,UCSF,NW
+Aminoglycoside,Tobramycin,9,IV,1,2,2,2,2,1,Y,No numeric CrCl <10 interval was available; carry-forward uses the highest supported treatment/maintenance interval for this antibiotic. | Extended-interval dosing; CrCl <=20 requires conventional dosing by levels.,,
+,,,,,,,,,,,,,
+,antibiotic,asc_score,route,CrCl >60 mL/min,CrCl 30-59 mL/min,CrCl 15-29 mL/min,CrCl < 15 mL/min,Anephric/HD*,CRRT (CVVHD),verify,notes,source (1),source
+Aminoglycoside,Plazomicin,9,IV,1,1,2,2,2,1,Y,No numeric CrCl <10 interval was available; carry-forward uses the highest supported treatment/maintenance interval for this antibiotic. | CrCl <15 was not studied.,UCSF,FDA

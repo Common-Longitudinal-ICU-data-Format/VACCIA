@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from pandas.api.types import is_numeric_dtype
 
-from clifpy.utils.stitching_encounters import stitch_encounters
+from clifpy import stitch_encounters
 
 
 ENCOUNTER_MAPPING_PATH = Path("PHI_DATA/encounter_mapping.parquet")
@@ -26,7 +26,13 @@ STITCHING_QC_PATH = Path("PHI_DATA/encounter_stitching_qc.json")
 
 
 def string_ids(values: pd.Series) -> pd.Series:
-    """Canonicalize source IDs without rounding large numeric identifiers."""
+    """Canonicalize IDs without rounding large numbers or retaining ``.0``.
+
+    Some CLIF tables are loaded with numeric IDs while others stringify those
+    same integer identifiers as values such as ``"123456789012.0"``. Strip
+    only a zero-only decimal suffix from numeric-looking strings; do not pass
+    long string IDs through float conversion.
+    """
     if is_numeric_dtype(values.dtype):
         def convert(value):
             if pd.isna(value):
@@ -40,7 +46,13 @@ def string_ids(values: pd.Series) -> pd.Series:
             return str(value).strip()
 
         return values.map(convert).astype("string")
-    return values.astype("string").str.strip()
+    normalized = values.astype("string").str.strip()
+    integer_float_text = normalized.str.fullmatch(r"\d+\.0+", na=False)
+    if integer_float_text.any():
+        normalized.loc[integer_float_text] = normalized.loc[
+            integer_float_text
+        ].str.replace(r"\.0+$", "", regex=True)
+    return normalized
 
 
 def _datetime(values: pd.Series) -> pd.Series:

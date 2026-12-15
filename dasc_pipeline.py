@@ -5,8 +5,8 @@ contains no cohort inclusion/exclusion logic. It operates from hospital
 admission through hospital discharge and uses calendar dates, never rolling
 24-hour windows.
 
-The carry-forward and suppression rules follow ``Antibiotic Spectrum/DASC
-Antibiotic-Regimen Transition.txt`` and its worked examples.
+The carry-forward reference is ``code/carry_forward_dosing.csv``. Regimen
+suppression follows the validated project rules and regression examples.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ import pandas as pd
 from pandas.api.types import is_numeric_dtype
 
 
-DEFAULT_REFERENCE_PATH = Path("Antibiotic Spectrum/carry_forward_dosing.csv")
+DEFAULT_REFERENCE_PATH = Path("code/carry_forward_dosing.csv")
 
 # New nonexempt antibiotics trigger the sustained-initiation/discontinuation
 # rules. These agents do not trigger suppression and are not suppressed while

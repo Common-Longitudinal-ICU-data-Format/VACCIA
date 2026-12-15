@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class DascPipelineTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.reference = load_dasc_reference(ROOT / "Antibiotic Spectrum/carry_forward_dosing.csv")
+        cls.reference = load_dasc_reference(ROOT / "code/carry_forward_dosing.csv")
         cls.antibiotics = get_antibiotic_metadata(cls.reference)["med_category"].tolist()
 
     def _cohort(self):

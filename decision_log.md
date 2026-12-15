@@ -51,10 +51,11 @@ production counts refer to the saved RUSH outputs described in
 ### D-04 — Preserve source tables and treat mapping failures explicitly
 
 - **Decision:** Source CLIF files are read-only. Preserve numeric IDs without
-  float rounding; fail on null or unmapped clinical IDs where strict mapping is
-  required. ADT rows whose source hospitalization has no hospitalization row
-  remain excluded, consistent with the prior inner-join behavior, but are
-  counted in QC.
+  float rounding, and normalize CLIFpy stringified integer IDs such as
+  `"123456789012.0"` without converting through binary floats. Fail on null or
+  unmapped clinical IDs where strict mapping is required. ADT rows whose source
+  hospitalization has no hospitalization row remain excluded, consistent with
+  the prior inner-join behavior, but are counted in QC.
 - **Rationale:** Avoid accidental source edits, ID corruption for large
   integers, and silent loss of clinical data.
 - **Implementation:** `encounter_pipeline.py` provides shared numeric-safe
@@ -67,9 +68,10 @@ production counts refer to the saved RUSH outputs described in
 
 - **Decision:** Load CRRT once using numeric-safe ID handling, remap it to
   stitched encounters, and reuse the mapped data for ICU/AKI features and DASC.
-- **Rationale:** In the RUSH source, CRRT hospitalization IDs are numeric while
-  the analysis IDs are strings; pushing down a string filter would lose CRRT
-  records.
+- **Rationale:** In the RUSH source, CRRT hospitalization IDs are numeric
+  identifiers but CLIFpy can expose them as strings with a trailing `.0`; these
+  must be normalized to the same exact source-ID form as the encounter mapping
+  before remapping.
 - **Status:** Implemented.
 
 ## 2. Cohort and CONSORT
@@ -175,7 +177,7 @@ analysis
 ### D-12 — The controlling antibiotic set is all 76 reference agents
 
 - **Decision:** Use all 76 antibiotics in
-  `Antibiotic Spectrum/carry_forward_dosing.csv`. Derive antibiotic columns,
+  `code/carry_forward_dosing.csv`. Derive antibiotic columns,
   spectrum scores, and carry-forward rules from that reference; do not use the
   older two-column spectrum file to choose medications.
 - **Status:** Implemented.
@@ -259,9 +261,19 @@ analysis
   remapping, daily calendar/ADT boundaries, dynamic location positions,
   location filtering, actual MAR action criteria, renal carry-forward, RRT
   run-final logic, regimen suppression, and worked DASC examples.
-- The last reported run in this chat passed 24 tests and marimo notebook
+- The latest path/ID regression run passed 25 tests and marimo notebook
   export/graph validation. Saved RUSH output reconciliation covered cohort and
   CONSORT counts, 187,325 daily rows, 113,458 DOT, 787,188 DASC, 111,380 AFD,
   and the 63,198-row first-ICU subset.
 - The source RUSH CLIF directory is read-only; no source tables are written by
   these steps.
+
+### D-21 — Normalize diagnosis-code format before comorbidity scoring
+
+- **Decision:** Uppercase and trim `diagnosis_code_format` after source-ID
+  remapping and before calling clifpy's Elixhauser/CCI functions.
+- **Rationale:** The RUSH table returns the ICD-10-CM format label in lowercase
+  (`icd10cm`), while the installed clifpy scoring utilities match `ICD10CM`
+  case-sensitively. Without normalization they return no comorbidity rows.
+- **Status:** Implemented in `code/02_DOT.py`; a read-only validation calculated
+  both scores for 15,145 diagnosis-covered encounters.
